@@ -1,1 +1,18 @@
+name: syria_invoice_app
+description: تطبيق طلبيات المشتريات والفواتير بالليرة السورية والدولار
+publish_to: 'none'
+version: 1.0.0+1
 
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  http: ^1.2.0
+
+flutter:
+  uses-material-design: true
+  
