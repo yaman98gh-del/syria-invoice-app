@@ -35,6 +35,7 @@ jobs:
           manifest.write_text(
               """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
                   <uses-permission android:name="android.permission.CAMERA" />
+                  <uses-permission android:name="android.permission.INTERNET" />
                   <application
                       android:label="تيم"
                       android:name="${applicationName}"
@@ -69,8 +70,16 @@ jobs:
           if gradle_props.exists():
               props = gradle_props.read_text(encoding="utf-8")
               props = re.sub(r"^org\.gradle\.jvmargs=.*$", "", props, flags=re.M).strip()
-              props += "\norg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8\n"
-              gradle_props.write_text(props, encoding="utf-8")
+              extra_props = [
+                  "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8",
+                  "android.useAndroidX=true",
+                  "android.suppressUnsupportedCompileSdk=36",
+              ]
+              for item in extra_props:
+                  key = item.split("=", 1)[0]
+                  if key not in props:
+                      props += f"\n{item}"
+              gradle_props.write_text(props.strip() + "\n", encoding="utf-8")
 
           for gradle_path in [
               Path("android/app/build.gradle"),
@@ -98,6 +107,16 @@ jobs:
                   text = re.sub(r"isShrinkResources\s*=\s*true", "isShrinkResources = false", text)
                   text = re.sub(r"shrinkResources\s+true", "shrinkResources false", text)
                   gradle_path.write_text(text, encoding="utf-8")
+
+          settings_kts = Path("android/settings.gradle.kts")
+          if settings_kts.exists():
+              s_text = settings_kts.read_text(encoding="utf-8")
+              s_text = re.sub(
+                  r'(id\("org\.jetbrains\.kotlin\.android"\)\s+version\s+")[^"]+(")',
+                  r'\g<1>2.1.0\g<2>',
+                  s_text,
+              )
+              settings_kts.write_text(s_text, encoding="utf-8")
           PY
 
       - name: Get dependencies
@@ -108,14 +127,15 @@ jobs:
 
       - name: Build Release APK
         run: |
-          flutter build apk --release --no-tree-shake-icons > build.log 2>&1 || {
-            CODE=$?
-            echo "=== ERRORS ==="
-            grep -nE "(^e: |FAILURE:|error:|Execution failed|Caused by:|What went wrong)" build.log | head -n 40 || true
-            echo "=== TAIL 120 ==="
-            tail -n 120 build.log || true
+          flutter build apk --release --no-tree-shake-icons > build.log 2>&1
+          CODE=$?
+          if [ $CODE -ne 0 ]; then
+            echo "================ ROOT CAUSE ================"
+            awk '/FAILURE: Build failed with an exception\./{flag=1} flag{print} /BUILD FAILED in/{if(flag){exit}}' build.log | head -n 45 || true
+            echo "================ FIRST COMPILE ERRORS ================"
+            grep -nE "(^e: |error:|Execution failed for task|A problem occurred)" build.log | head -n 35 || true
             exit $CODE
-          }
+          fi
 
       - name: Upload build log on failure
         if: failure()
