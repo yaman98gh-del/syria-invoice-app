@@ -117,12 +117,13 @@ jobs:
 
       - name: Build Release APK
         run: |
-          set -euo pipefail
-          flutter build apk --release --no-tree-shake-icons --stacktrace 2>&1 | tee build.log
-          if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+          set -o pipefail
+          flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          if [ "$EXIT_CODE" -ne 0 ]; then
             echo "=== FIRST FAILURE BLOCK ==="
             grep -nE "(FAILURE:|What went wrong|Caused by:|Execution failed|e: |error:)" build.log | head -n 40 || true
-            exit "${PIPESTATUS[0]}"
+            exit "$EXIT_CODE"
           fi
 
       - name: Collect APK outputs
