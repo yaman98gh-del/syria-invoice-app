@@ -42,7 +42,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
+      home: TeamHomeScreen(firebaseInitError: firebaseError),
     );
   }
 }
@@ -518,16 +518,54 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
-  void _addOrRestockDialog({ProductItem? existing}) {
-    final isRestock = existing != null;
+  Future<void> _deleteProductItem(ProductItem item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف الصنف'),
+        content: Text('هل تريد حذف "${item.name}" نهائياً من هذا المخزن؟'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() {
+      currentWarehouse.items.removeWhere((p) => p.id == item.id);
+    });
+    await _syncWarehousesToCloud();
+    _showSnack('تم حذف "${item.name}".');
+  }
+
+  void _addOrRestockDialog({
+    ProductItem? existing,
+    bool isEditMode = false,
+  }) {
+    final isRestock = existing != null && !isEditMode;
     final nextCode = '${currentWarehouse.items.length + 1}';
     final codeCtrl = TextEditingController(text: existing?.code ?? nextCode);
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
+    final qtyCtrl = TextEditingController(
+      text: isEditMode
+          ? '${existing.qty}'
+          : (isRestock ? '10' : '50'),
+    );
     final priceCtrl = TextEditingController(
       text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '',
     );
     String? pickedImagePath = existing?.imagePath;
+
+    final sheetTitle = isEditMode
+        ? 'تعديل صنف: ${existing.name}'
+        : (isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد');
 
     showModalBottomSheet(
       context: context,
@@ -545,7 +583,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد',
+                sheetTitle,
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 10),
@@ -587,7 +625,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       controller: qtyCtrl,
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
-                        labelText: isRestock ? 'الزيادة (+)' : 'العدد',
+                        labelText: isEditMode
+                            ? 'الكمية الإجمالية'
+                            : (isRestock ? 'الزيادة (+)' : 'العدد'),
                         border: const OutlineInputBorder(),
                       ),
                     ),
@@ -599,7 +639,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: const InputDecoration(
-                        labelText: 'السعر (ل.س جديدة)',
+                        labelText: 'سعر القطعة (ل.س جديدة)',
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -609,18 +649,36 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: () async {
-                  final qty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
-                  final price = double.tryParse(priceCtrl.text.trim()) ?? 0;
-                  if (qty <= 0) return;
-                  setState(() {
-                    if (isRestock) {
+                  final qty = int.tryParse(qtyCtrl.text.trim()) ?? -1;
+                  final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
+                  if (isEditMode) {
+                    if (nameCtrl.text.trim().isEmpty || qty < 0 || price < 0) {
+                      _showSnack('تحقق من الاسم والكمية والسعر.');
+                      return;
+                    }
+                    setState(() {
+                      existing.name = nameCtrl.text.trim();
+                      existing.code = codeCtrl.text.trim().isEmpty
+                          ? existing.code
+                          : codeCtrl.text.trim();
+                      existing.qty = qty;
+                      existing.priceNewSyp = price;
+                      existing.imagePath = pickedImagePath;
+                    });
+                  } else if (isRestock) {
+                    if (qty <= 0) return;
+                    setState(() {
                       existing.qty += qty;
-                      if (price > 0) existing.priceNewSyp = price;
+                      if (price >= 0) existing.priceNewSyp = price;
                       if (pickedImagePath != null) {
                         existing.imagePath = pickedImagePath;
                       }
-                    } else {
-                      if (nameCtrl.text.trim().isEmpty || price <= 0) return;
+                    });
+                  } else {
+                    if (nameCtrl.text.trim().isEmpty || qty <= 0 || price < 0) {
+                      return;
+                    }
+                    setState(() {
                       currentWarehouse.items.add(ProductItem(
                         id: 'p_${DateTime.now().millisecondsSinceEpoch}',
                         code: codeCtrl.text.trim().isEmpty
@@ -631,12 +689,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         priceNewSyp: price,
                         imagePath: pickedImagePath,
                       ));
-                    }
-                  });
+                    });
+                  }
                   await _syncWarehousesToCloud();
                   if (ctx.mounted) Navigator.pop(ctx);
                 },
-                child: Text(isRestock ? 'تأكيد الزيادة' : 'إضافة'),
+                child: Text(
+                  isEditMode
+                      ? 'حفظ التعديلات'
+                      : (isRestock ? 'تأكيد الزيادة' : 'إضافة'),
+                ),
               ),
             ],
           ),
@@ -739,12 +801,27 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           Text(
                             item.name,
                             style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.bold),
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                           const SizedBox(height: 4),
                           Text('كود: ${item.code} • المتوفر: ${item.qty}'),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.edit_outlined),
+                      tooltip: 'تعديل الصنف',
+                      onPressed: () => _addOrRestockDialog(
+                        existing: item,
+                        isEditMode: true,
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
+                      tooltip: 'حذف الصنف',
+                      onPressed: () => _deleteProductItem(item),
                     ),
                     if (item.imagePath != null &&
                         File(item.imagePath!).existsSync())
@@ -763,6 +840,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 ),
                 const SizedBox(height: 10),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     FilledButton.icon(
                       onPressed: item.qty > 0 ? () => _sellDialog(item) : null,
@@ -776,7 +854,26 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       label: const Text('زيادة'),
                     ),
                     const Spacer(),
-                    Text('الإجمالي: ${formatMoney(item.totalNewSyp)}'),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          'القطعة : ${formatMoney(item.priceNewSyp)}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey.shade700,
+                          ),
+                        ),
+                        Text(
+                          'الإجمالي : ${formatMoney(item.totalNewSyp)}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.grey.shade900,
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ],
