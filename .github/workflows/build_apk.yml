@@ -118,6 +118,11 @@ jobs:
       - name: Build Release APK
         run: flutter build apk --release --no-tree-shake-icons --verbose | tee build.log
 
+      - name: Verify APK output
+        run: |
+          ls -la build/app/outputs/flutter-apk/ || true
+          find build -name "*.apk" -maxdepth 6 || true
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -129,4 +134,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: syria-invoice-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
