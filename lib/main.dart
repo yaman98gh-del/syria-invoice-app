@@ -326,6 +326,136 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
+  void _editItemDialog(ProductItem item) {
+    final nameCtrl = TextEditingController(text: item.name);
+    final codeCtrl = TextEditingController(text: item.code);
+    final qtyCtrl = TextEditingController(text: item.qty.toString());
+    final priceCtrl =
+        TextEditingController(text: item.priceNewSyp.toStringAsFixed(1));
+    String? pickedImagePath = item.imagePath;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('تعديل: ${item.name}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final path = await _captureOrPickImage(ctx);
+                    if (path != null) {
+                      setDialogState(() => pickedImagePath = path);
+                    }
+                  },
+                  icon: const Icon(Icons.camera_alt),
+                  label: Text(
+                    pickedImagePath == null
+                        ? 'إرفاق / تصوير صورة'
+                        : 'تغيير الصورة',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم الصنف',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: codeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'الكود',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: qtyCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'الكمية المتوفرة',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: priceCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'سعر القطعة (ل.س جديدة)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final name = nameCtrl.text.trim();
+                final code = codeCtrl.text.trim();
+                final qty = int.tryParse(qtyCtrl.text.trim());
+                final price = double.tryParse(priceCtrl.text.trim());
+                if (name.isEmpty || qty == null || qty < 0 || price == null || price < 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('يرجى إدخال بيانات صحيحة')),
+                  );
+                  return;
+                }
+                setState(() {
+                  item.name = name;
+                  item.code = code.isEmpty ? item.code : code;
+                  item.qty = qty;
+                  item.priceNewSyp = price;
+                  item.imagePath = pickedImagePath;
+                });
+                Navigator.pop(ctx);
+              },
+              child: const Text('حفظ التعديل'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _deleteItemDialog(int index) {
+    final item = currentWarehouse.items[index];
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد الحذف'),
+        content: Text('هل تريد حذف الصنف "${item.name}" من المخزن؟'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () {
+              setState(() {
+                currentWarehouse.items.removeAt(index);
+              });
+              Navigator.pop(ctx);
+            },
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _addOrRestockDialog({ProductItem? existing}) {
     final isRestock = existing != null;
     final nextCode = '${currentWarehouse.items.length + 1}';
@@ -675,7 +805,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               child: TabBarView(
                 children: [
                   ListView.builder(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
                     itemCount: currentWarehouse.items.length,
                     itemBuilder: (ctx, i) {
                       final item = currentWarehouse.items[i];
@@ -721,23 +851,74 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                                       ],
                                     ),
                                   ),
+                                  PopupMenuButton<String>(
+                                    tooltip: 'خيارات الصنف',
+                                    onSelected: (value) {
+                                      if (value == 'edit') {
+                                        _editItemDialog(item);
+                                      } else if (value == 'delete') {
+                                        _deleteItemDialog(i);
+                                      }
+                                    },
+                                    itemBuilder: (context) => const [
+                                      PopupMenuItem(
+                                        value: 'edit',
+                                        child: Row(
+                                          children: [
+                                            Icon(Icons.edit_outlined, size: 18),
+                                            SizedBox(width: 8),
+                                            Text('تعديل'),
+                                          ],
+                                        ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'delete',
+                                        child: Row(
+                                          children: [
+                                            Icon(Icons.delete_outline,
+                                                size: 18, color: Colors.red),
+                                            SizedBox(width: 8),
+                                            Text('حذف',
+                                                style: TextStyle(
+                                                    color: Colors.red)),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ],
                               ),
                               const Divider(),
                               Row(
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
+                                crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
                                   Expanded(
-                                    child: Text(
-                                      'الإجمالي: ${formatMoney(item.totalNewSyp)}',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFF1B5E20),
-                                      ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'القطعة : ${formatMoney(item.priceNewSyp)}',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: Colors.grey.shade700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          'الإجمالي : ${formatMoney(item.totalNewSyp)}',
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF1B5E20),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
+                                  const SizedBox(width: 8),
                                   Row(
                                     children: [
                                       OutlinedButton.icon(
