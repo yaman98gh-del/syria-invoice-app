@@ -1,20 +1,22 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
 
 void main() {
-  runApp(const InvoiceApp());
+  runApp(const TeamApp());
 }
 
-class InvoiceApp extends StatelessWidget {
-  const InvoiceApp({super.key});
+class TeamApp extends StatelessWidget {
+  const TeamApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'نظام المشتريات والفواتير',
+      title: 'تيم',
       locale: const Locale('ar', 'SY'),
       supportedLocales: const [Locale('ar', 'SY')],
       localizationsDelegates: const [
@@ -27,185 +29,233 @@ class InvoiceApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: const PurchaseOrderScreen(),
+      home: const TeamHomeScreen(),
     );
   }
 }
 
-class InvoiceItem {
+class ProductItem {
   String code;
   String name;
   int qty;
-  double priceUsd;
+  double priceNewSyp;
+  String? imagePath;
 
-  InvoiceItem({
+  ProductItem({
     required this.code,
     required this.name,
     required this.qty,
-    required this.priceUsd,
+    required this.priceNewSyp,
+    this.imagePath,
   });
 
-  double get totalUsd => qty * priceUsd;
+  double get totalNewSyp => qty * priceNewSyp;
 }
 
-class SaleRecord {
+class SaleEntry {
+  final String warehouseId;
   final String itemCode;
   final String itemName;
   final int qtySold;
-  final double unitPriceUsd;
+  final double unitPriceNewSyp;
   final DateTime timestamp;
+  final String? proofImagePath;
 
-  SaleRecord({
+  SaleEntry({
+    required this.warehouseId,
     required this.itemCode,
     required this.itemName,
     required this.qtySold,
-    required this.unitPriceUsd,
+    required this.unitPriceNewSyp,
     required this.timestamp,
+    this.proofImagePath,
   });
 
-  double get totalUsd => qtySold * unitPriceUsd;
+  double get totalNewSyp => qtySold * unitPriceNewSyp;
 }
 
-class PurchaseOrderScreen extends StatefulWidget {
-  const PurchaseOrderScreen({super.key});
+class WarehouseStore {
+  final String id;
+  String name;
+  String branch;
+  final List<ProductItem> items;
+
+  WarehouseStore({
+    required this.id,
+    required this.name,
+    required this.branch,
+    required this.items,
+  });
+}
+
+class TeamHomeScreen extends StatefulWidget {
+  const TeamHomeScreen({super.key});
 
   @override
-  State<PurchaseOrderScreen> createState() => _PurchaseOrderScreenState();
+  State<TeamHomeScreen> createState() => _TeamHomeScreenState();
 }
 
-class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
-  double exchangeRate = 121.3; // سعر الصرف الافتراضي (ل.س جديدة لكل 1$)
-  bool isNewSyp = true; // الليرة السورية الجديدة هي الأساسية
+class _TeamHomeScreenState extends State<TeamHomeScreen> {
+  bool showInNewSyp = true;
+  double usdToNewSypRate = 124.0;
+  String rateSource = 'بانتظار sp-today.com';
+  DateTime? lastRateUpdatedAt;
   bool isLoadingRate = false;
-  double discountUsd = 0.0;
-  double paidUsd = 0.0;
+  Timer? _rateTimer;
 
-  final List<InvoiceItem> items = [
-    InvoiceItem(
-      code: '23266',
-      name: 'وصلات',
-      qty: 50,
-      priceUsd: 5.0,
+  String merchantName = 'الفرع الرئيسي';
+  String branchName = 'دمشق - المركز';
+  String? googleAccountEmail;
+  bool isMasterDevice = true;
+  String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
+
+  final List<WarehouseStore> warehouses = [
+    WarehouseStore(
+      id: 'w1',
+      name: 'المخزن الرئيسي',
+      branch: 'الفرع الرئيسي',
+      items: [
+        ProductItem(
+          code: '23266',
+          name: 'وصلات',
+          qty: 50,
+          priceNewSyp: 715.0,
+        ),
+      ],
     ),
   ];
+  int activeWarehouseIndex = 0;
 
-  final List<SaleRecord> sales = [];
+  final List<SaleEntry> sales = [];
+
+  WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
 
   @override
   void initState() {
     super.initState();
-    _fetchLiveOfficialRate();
+    _fetchExchangeRateFromSpTodayOnly();
+    _rateTimer = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => _fetchExchangeRateFromSpTodayOnly(),
+    );
   }
 
-  Future<void> _fetchLiveOfficialRate() async {
+  @override
+  void dispose() {
+    _rateTimer?.cancel();
+    super.dispose();
+  }
+
+  String _formatLastUpdate() {
+    final dt = lastRateUpdatedAt;
+    if (dt == null) return 'لم يُحدّث بعد';
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    final s = dt.second.toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  Future<void> _fetchExchangeRateFromSpTodayOnly() async {
     setState(() => isLoadingRate = true);
     try {
       final res = await http
-          .get(Uri.parse('https://open.er-api.com/v6/latest/USD'))
-          .timeout(const Duration(seconds: 6));
+          .get(
+            Uri.parse('https://sp-today.com/'),
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Android 14; Mobile)',
+              'Accept': 'text/html,application/xhtml+xml',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final sypRate = data['rates']?['SYP'];
-        if (sypRate != null) {
+        final cleanText = res.body
+            .replaceAll(RegExp(r'<[^>]*>'), ' ')
+            .replaceAll('&nbsp;', ' ')
+            .replaceAll(',', '');
+
+        final usdMatch = RegExp(
+          r'(?:USD|دولار)[^\d]{0,40}(\d+(?:\.\d{1,2})?)',
+          caseSensitive: false,
+        ).firstMatch(cleanText);
+
+        final parsed = double.tryParse(usdMatch?.group(1) ?? '');
+        if (parsed != null && parsed > 0 && mounted) {
           setState(() {
-            final parsed = (sypRate as num).toDouble();
-            exchangeRate = parsed > 1000 ? parsed / 100 : parsed;
+            usdToNewSypRate = parsed;
+            rateSource = 'sp-today.com';
+            lastRateUpdatedAt = DateTime.now();
           });
         }
       }
     } catch (_) {
-      // الإبقاء على السعر الحالي عند غياب الاتصال
+      if (mounted) {
+        setState(() => rateSource = 'تعذر الوصول لـ sp-today.com');
+      }
     } finally {
       if (mounted) setState(() => isLoadingRate = false);
     }
   }
 
-  double get subtotalUsd =>
-      items.fold(0.0, (sum, item) => sum + item.totalUsd);
-  double get netTotalUsd =>
-      (subtotalUsd - discountUsd).clamp(0.0, double.infinity);
-  double get remainingUsd =>
-      (netTotalUsd - paidUsd).clamp(0.0, double.infinity);
-
-  double usdToSyp(double usdAmount) {
-    final multiplier = isNewSyp ? exchangeRate : exchangeRate * 100;
-    return usdAmount * multiplier;
-  }
-
-  String formatSyp(double usdAmount) {
-    final val = usdToSyp(usdAmount);
-    return '${val.toStringAsFixed(isNewSyp ? 1 : 0)} ${isNewSyp ? "ل.س جديدة" : "ل.س قديمة"}';
+  String formatMoney(double newSypAmount) {
+    if (showInNewSyp) {
+      return '${newSypAmount.toStringAsFixed(1)} ل.س جديدة';
+    }
+    final usd = usdToNewSypRate > 0 ? newSypAmount / usdToNewSypRate : 0.0;
+    return r'$' + usd.toStringAsFixed(2);
   }
 
   bool _isSameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
-  double get dailySalesUsd {
+  double get dailySalesNewSyp {
     final now = DateTime.now();
     return sales
-        .where((s) => _isSameDay(s.timestamp, now))
-        .fold(0.0, (sum, s) => sum + s.totalUsd);
+        .where((s) =>
+            s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
+        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
   }
 
-  double get weeklySalesUsd {
+  double get weeklySalesNewSyp {
     final cutoff = DateTime.now().subtract(const Duration(days: 7));
     return sales
-        .where((s) => s.timestamp.isAfter(cutoff))
-        .fold(0.0, (sum, s) => sum + s.totalUsd);
+        .where((s) =>
+            s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
+        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
   }
 
-  void _editExchangeRateDialog() {
-    final controller = TextEditingController(text: exchangeRate.toString());
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('تحديث سعر صرف الدولار'),
-        content: TextField(
-          controller: controller,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'سعر 1 دولار بالليرة الجديدة (مثلاً 121.3)',
-            border: OutlineInputBorder(),
-          ),
+  void _showCameraSetupNotice(String actionLabel) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'لتفعيل الكاميرا في ($actionLabel): أضف image_picker في pubspec.yaml وصلاحية CAMERA في AndroidManifest.xml.',
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final val = double.tryParse(controller.text);
-              if (val != null && val > 0) {
-                setState(() => exchangeRate = val);
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('تحديث فوري'),
-          ),
-        ],
       ),
     );
   }
 
-  void _sellItemDialog(int index) {
-    final item = items[index];
-    final qtyCtrl = TextEditingController(text: '1');
+  void _addWarehouseDialog() {
+    final nameCtrl = TextEditingController();
+    final branchCtrl = TextEditingController(text: branchName);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('بيع: ${item.name}'),
+        title: const Text('إضافة مخزن / متجر جديد'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('المتوفر حالياً: ${item.qty}'),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'اسم المخزن أو المتجر',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 10),
             TextField(
-              controller: qtyCtrl,
-              keyboardType: TextInputType.number,
+              controller: branchCtrl,
               decoration: const InputDecoration(
-                labelText: 'الكمية المباعة (تخصم من المخزون)',
+                labelText: 'الفرع',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -218,114 +268,228 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
           ),
           FilledButton(
             onPressed: () {
-              final sold = int.tryParse(qtyCtrl.text) ?? 0;
-              if (sold <= 0 || sold > item.qty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('الكمية غير صالحة أو أكبر من المتوفر')),
-                );
-                return;
-              }
+              if (nameCtrl.text.trim().isEmpty) return;
               setState(() {
-                item.qty -= sold;
-                sales.insert(
-                  0,
-                  SaleRecord(
-                    itemCode: item.code,
-                    itemName: item.name,
-                    qtySold: sold,
-                    unitPriceUsd: item.priceUsd,
-                    timestamp: DateTime.now(),
+                warehouses.add(
+                  WarehouseStore(
+                    id: 'w_${DateTime.now().millisecondsSinceEpoch}',
+                    name: nameCtrl.text.trim(),
+                    branch: branchCtrl.text.trim().isEmpty
+                        ? branchName
+                        : branchCtrl.text.trim(),
+                    items: [],
                   ),
                 );
+                activeWarehouseIndex = warehouses.length - 1;
               });
               Navigator.pop(ctx);
             },
-            child: const Text('تأكيد البيع'),
+            child: const Text('حفظ المخزن'),
           ),
         ],
       ),
     );
   }
 
-  void _addItemDialog() {
-    final codeCtrl = TextEditingController(text: '${23266 + items.length}');
-    final nameCtrl = TextEditingController();
-    final qtyCtrl = TextEditingController(text: '50');
-    final priceCtrl = TextEditingController();
+  void _addOrRestockDialog({ProductItem? existing}) {
+    final isRestock = existing != null;
+    final codeCtrl = TextEditingController(
+      text: existing?.code ?? '${23266 + currentWarehouse.items.length}',
+    );
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
+    final priceCtrl = TextEditingController(
+      text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '',
+    );
+    String? pickedImagePath = existing?.imagePath;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-          left: 16,
-          right: 16,
-          top: 16,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('إضافة صنف جديد',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                  labelText: 'اسم الصنف (مثلاً وصلات)',
-                  border: OutlineInputBorder()),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: codeCtrl,
-                    decoration: const InputDecoration(
-                        labelText: 'الكود', border: OutlineInputBorder()),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+            left: 16,
+            right: 16,
+            top: 16,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                isRestock ? 'إضافة كمية (زيادة المخزون)' : 'إضافة صنف جديد',
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () {
+                  _showCameraSetupNotice('إضافة صورة القطعة');
+                  setModalState(() => pickedImagePath = null);
+                },
+                icon: const Icon(Icons.camera_alt),
+                label: Text(
+                  pickedImagePath == null
+                      ? 'تصوير / اختيار صورة القطعة'
+                      : 'تم إرفاق صورة',
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (!isRestock)
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم الصنف (مثلاً وصلات)',
+                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: qtyCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                        labelText: 'الكمية', border: OutlineInputBorder()),
+              if (!isRestock) const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (!isRestock)
+                    Expanded(
+                      child: TextField(
+                        controller: codeCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'الكود',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  if (!isRestock) const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: qtyCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: isRestock ? 'الكمية المضافة (+)' : 'العدد',
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: priceCtrl,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                        labelText: r'السعر ($)', border: OutlineInputBorder()),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: priceCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'السعر (ل.س جديدة)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: () {
-                final price = double.tryParse(priceCtrl.text) ?? 0;
-                final qty = int.tryParse(qtyCtrl.text) ?? 1;
-                if (nameCtrl.text.isNotEmpty && price > 0 && qty > 0) {
+                ],
+              ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: () {
+                  final qty = int.tryParse(qtyCtrl.text) ?? 0;
+                  final price = double.tryParse(priceCtrl.text) ?? 0;
+                  if (qty <= 0) return;
+
                   setState(() {
-                    items.add(InvoiceItem(
-                      code: codeCtrl.text,
-                      name: nameCtrl.text,
-                      qty: qty,
-                      priceUsd: price,
-                    ));
+                    if (isRestock) {
+                      existing.qty += qty;
+                      if (price > 0) existing.priceNewSyp = price;
+                      if (pickedImagePath != null) {
+                        existing.imagePath = pickedImagePath;
+                      }
+                    } else {
+                      if (nameCtrl.text.trim().isEmpty || price <= 0) return;
+                      currentWarehouse.items.add(
+                        ProductItem(
+                          code: codeCtrl.text.trim(),
+                          name: nameCtrl.text.trim(),
+                          qty: qty,
+                          priceNewSyp: price,
+                          imagePath: pickedImagePath,
+                        ),
+                      );
+                    }
                   });
                   Navigator.pop(ctx);
+                },
+                icon: const Icon(Icons.check),
+                label: Text(isRestock ? 'تأكيد الزيادة' : 'إضافة للمخزون'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _sellDialog(ProductItem item) {
+    final qtyCtrl = TextEditingController(text: '1');
+    String? saleProofPath;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('بيع: ${item.name}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('المتوفر في ${currentWarehouse.name}: ${item.qty}'),
+              const SizedBox(height: 10),
+              TextField(
+                controller: qtyCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'الكمية المباعة (-)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () {
+                  _showCameraSetupNotice('تصوير عند البيع');
+                  setDialogState(() => saleProofPath = null);
+                },
+                icon: const Icon(Icons.photo_camera),
+                label: const Text('كاميرا البيع (اختياري)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final sold = int.tryParse(qtyCtrl.text) ?? 0;
+                if (sold <= 0 || sold > item.qty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('الكمية غير صالحة أو أكبر من المتوفر'),
+                    ),
+                  );
+                  return;
                 }
+                setState(() {
+                  item.qty -= sold;
+                  sales.insert(
+                    0,
+                    SaleEntry(
+                      warehouseId: currentWarehouse.id,
+                      itemCode: item.code,
+                      itemName: item.name,
+                      qtySold: sold,
+                      unitPriceNewSyp: item.priceNewSyp,
+                      timestamp: DateTime.now(),
+                      proofImagePath: saleProofPath,
+                    ),
+                  );
+                });
+                Navigator.pop(ctx);
               },
-              icon: const Icon(Icons.add),
-              label: const Text('إضافة للفاتورة'),
+              child: const Text('تأكيد البيع'),
             ),
           ],
         ),
@@ -333,31 +497,77 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
     );
   }
 
+  void _editRateDialog() {
+    final ctrl = TextEditingController(text: usdToNewSypRate.toString());
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('سعر الصرف (للمقارنة مع الدولار)'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: '1 دولار = كم ل.س جديدة',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final v = double.tryParse(ctrl.text);
+              if (v != null && v > 0) {
+                setState(() {
+                  usdToNewSypRate = v;
+                  rateSource = 'يدوي';
+                  lastRateUpdatedAt = DateTime.now();
+                });
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final subtotalNewSyp = currentWarehouse.items
+        .fold(0.0, (sum, item) => sum + item.totalNewSyp);
+
     return DefaultTabController(
       length: 4,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('طلبية مشتريات #1'),
+          title: Text('تيم • ${currentWarehouse.name}'),
           backgroundColor: const Color(0xFF1B5E20),
           foregroundColor: Colors.white,
           actions: [
             IconButton(
-              tooltip: 'تحديث السعر من الإنترنت',
-              onPressed: isLoadingRate ? null : _fetchLiveOfficialRate,
+              tooltip: 'تبديل العملة (ل.س جديدة / دولار)',
+              onPressed: () => setState(() => showInNewSyp = !showInNewSyp),
+              icon: Icon(
+                  showInNewSyp ? Icons.currency_exchange : Icons.attach_money),
+            ),
+            IconButton(
+              tooltip: 'تحديث السعر من sp-today.com',
+              onPressed:
+                  isLoadingRate ? null : _fetchExchangeRateFromSpTodayOnly,
               icon: isLoadingRate
                   ? const SizedBox(
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2))
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
+                    )
                   : const Icon(Icons.sync),
-            ),
-            IconButton(
-              tooltip: 'تعديل سعر الصرف يدوياً',
-              onPressed: _editExchangeRateDialog,
-              icon: const Icon(Icons.currency_exchange),
             ),
           ],
           bottom: const TabBar(
@@ -366,34 +576,39 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
             unselectedLabelColor: Colors.white70,
             indicatorColor: Colors.amber,
             tabs: [
-              Tab(text: 'الفاتورة والأصناف'),
+              Tab(text: 'المخزون والبيع'),
               Tab(text: 'المبيعات'),
-              Tab(text: 'المدفوعات'),
-              Tab(text: 'بيانات الفرع'),
+              Tab(text: 'المخازن والفرع'),
+              Tab(text: 'حساب غوغل'),
             ],
           ),
         ),
         body: Column(
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               color: Colors.amber.shade100,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
                     child: InkWell(
-                      onTap: _editExchangeRateDialog,
-                      child: Row(
+                      onTap: _editRateDialog,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.trending_up,
-                              size: 18, color: Colors.black87),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              'العملة الأساسية: ل.س | 1\$ = ${exchangeRate.toStringAsFixed(1)} ل.س جديدة',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 12.5),
+                          Text(
+                            'العملة: ${showInNewSyp ? "ل.س جديدة" : "دولار"} | \$1 = ${usdToNewSypRate.toStringAsFixed(1)} ($rateSource)',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            'آخر تحديث: ${_formatLastUpdate()}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey.shade800,
                             ),
                           ),
                         ],
@@ -401,10 +616,13 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                     ),
                   ),
                   ChoiceChip(
-                    label: Text(isNewSyp ? 'ليرة جديدة' : 'ليرة قديمة',
-                        style: const TextStyle(fontSize: 11)),
-                    selected: isNewSyp,
-                    onSelected: (val) => setState(() => isNewSyp = val),
+                    label: Text(
+                      showInNewSyp ? 'ل.س جديدة' : 'USD',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    selected: true,
+                    onSelected: (_) =>
+                        setState(() => showInNewSyp = !showInNewSyp),
                   ),
                 ],
               ),
@@ -412,12 +630,11 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
             Expanded(
               child: TabBarView(
                 children: [
-                  // 1. الأصناف والمخزون + زر مبيع
                   ListView.builder(
                     padding: const EdgeInsets.all(12),
-                    itemCount: items.length,
+                    itemCount: currentWarehouse.items.length,
                     itemBuilder: (ctx, i) {
-                      final item = items[i];
+                      final item = currentWarehouse.items[i];
                       return Card(
                         margin: const EdgeInsets.only(bottom: 10),
                         child: Padding(
@@ -426,59 +643,70 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Chip(
-                                    label: Text('كود: ${item.code}'),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  Row(
-                                    children: [
-                                      FilledButton.tonalIcon(
-                                        onPressed: item.qty > 0
-                                            ? () => _sellItemDialog(i)
-                                            : null,
-                                        icon: const Icon(Icons.point_of_sale,
-                                            size: 18),
-                                        label: const Text('مبيع'),
+                                  if (item.imagePath != null &&
+                                      File(item.imagePath!).existsSync())
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image.file(
+                                        File(item.imagePath!),
+                                        width: 52,
+                                        height: 52,
+                                        fit: BoxFit.cover,
                                       ),
-                                      IconButton(
-                                        icon: const Icon(Icons.delete_outline,
-                                            color: Colors.red),
-                                        onPressed: () =>
-                                            setState(() => items.removeAt(i)),
-                                      ),
-                                    ],
+                                    )
+                                  else
+                                    const CircleAvatar(
+                                      child: Icon(Icons.inventory_2),
+                                    ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          item.name,
+                                          style: const TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                            'كود: ${item.code} • المتوفر: ${item.qty}'),
+                                      ],
+                                    ),
                                   ),
                                 ],
                               ),
-                              Text(item.name,
-                                  style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold)),
                               const Divider(),
                               Row(
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text('المتوفر: ${item.qty}'),
-                                  Text(formatSyp(item.priceUsd)),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                  Text(
+                                    'الإجمالي: ${formatMoney(item.totalNewSyp)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1B5E20),
+                                    ),
+                                  ),
+                                  Row(
                                     children: [
-                                      Text(
-                                        formatSyp(item.totalUsd),
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            color: Color(0xFF1B5E20),
-                                            fontSize: 15),
+                                      OutlinedButton.icon(
+                                        onPressed: () =>
+                                            _addOrRestockDialog(existing: item),
+                                        icon: const Icon(Icons.add, size: 16),
+                                        label: const Text('زيادة'),
                                       ),
-                                      Text(
-                                        '${item.totalUsd.toStringAsFixed(2)} \$',
-                                        style: TextStyle(
-                                            fontSize: 12,
-                                            color: Colors.grey.shade700),
+                                      const SizedBox(width: 6),
+                                      FilledButton.icon(
+                                        onPressed: item.qty > 0
+                                            ? () => _sellDialog(item)
+                                            : null,
+                                        icon: const Icon(Icons.point_of_sale,
+                                            size: 16),
+                                        label: const Text('مبيع'),
                                       ),
                                     ],
                                   ),
@@ -490,7 +718,6 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                       );
                     },
                   ),
-                  // 2. قائمة المبيعات اليومية والأسبوعية
                   ListView(
                     padding: const EdgeInsets.all(12),
                     children: [
@@ -508,14 +735,10 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                                         style: TextStyle(
                                             fontWeight: FontWeight.bold)),
                                     const SizedBox(height: 6),
-                                    Text(formatSyp(dailySalesUsd),
+                                    Text(formatMoney(dailySalesNewSyp),
                                         style: const TextStyle(
-                                            fontSize: 15,
                                             fontWeight: FontWeight.bold,
                                             color: Color(0xFF1B5E20))),
-                                    Text(
-                                        '${dailySalesUsd.toStringAsFixed(2)} \$',
-                                        style: const TextStyle(fontSize: 12)),
                                   ],
                                 ),
                               ),
@@ -534,14 +757,10 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                                         style: TextStyle(
                                             fontWeight: FontWeight.bold)),
                                     const SizedBox(height: 6),
-                                    Text(formatSyp(weeklySalesUsd),
+                                    Text(formatMoney(weeklySalesNewSyp),
                                         style: const TextStyle(
-                                            fontSize: 15,
                                             fontWeight: FontWeight.bold,
                                             color: Colors.blueGrey)),
-                                    Text(
-                                        '${weeklySalesUsd.toStringAsFixed(2)} \$',
-                                        style: const TextStyle(fontSize: 12)),
                                   ],
                                 ),
                               ),
@@ -550,154 +769,140 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      if (sales.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Center(
-                            child: Text('لا توجد مبيعات مسجلة بعد. اضغط «مبيع» على أي صنف.'),
-                          ),
-                        )
-                      else
-                        ...sales.map((s) {
-                          final dt = s.timestamp;
-                          final dateStr =
-                              '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            child: ListTile(
-                              title: Text('${s.itemName} (الكمية: ${s.qtySold})'),
-                              subtitle: Text('كود: ${s.itemCode} • $dateStr'),
-                              trailing: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(formatSyp(s.totalUsd),
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF1B5E20))),
-                                  Text('${s.totalUsd.toStringAsFixed(2)} \$',
-                                      style: const TextStyle(fontSize: 11)),
-                                ],
+                      ...sales
+                          .where((s) => s.warehouseId == currentWarehouse.id)
+                          .map(
+                            (s) => Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: ListTile(
+                                title: Text(
+                                    '${s.itemName} (الكمية: ${s.qtySold})'),
+                                subtitle: Text('كود: ${s.itemCode}'),
+                                trailing: Text(
+                                  formatMoney(s.totalNewSyp),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF1B5E20),
+                                  ),
+                                ),
                               ),
                             ),
-                          );
-                        }),
+                          ),
                     ],
                   ),
-                  // 3. المدفوعات والخصم
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        TextField(
-                          keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: r'قيمة الخصم بالدولار ($)',
-                            border: OutlineInputBorder(),
-                          ),
-                          onChanged: (v) => setState(
-                              () => discountUsd = double.tryParse(v) ?? 0),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: r'المبلغ المدفوع بالدولار ($)',
-                            border: OutlineInputBorder(),
-                          ),
-                          onChanged: (v) =>
-                              setState(() => paidUsd = double.tryParse(v) ?? 0),
-                        ),
-                      ],
-                    ),
-                  ),
-                  // 4. بيانات الفرع
                   ListView(
                     padding: const EdgeInsets.all(16),
-                    children: const [
-                      ListTile(
-                        leading: Icon(Icons.description),
-                        title: Text('الاسم'),
-                        subtitle: Text('طلبية شراء عاجلة التنفيذ'),
+                    children: [
+                      TextField(
+                        initialValue: merchantName,
+                        decoration: const InputDecoration(
+                          labelText: 'الاسم / التاجر',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setState(() => merchantName = v),
                       ),
-                      ListTile(
-                        leading: Icon(Icons.store),
-                        title: Text('الفرع / المخزن'),
-                        subtitle: Text('الفرع الرئيسي - المخزن الرئيسي'),
+                      const SizedBox(height: 10),
+                      TextField(
+                        initialValue: branchName,
+                        decoration: const InputDecoration(
+                          labelText: 'الفرع',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setState(() => branchName = v),
                       ),
-                      ListTile(
-                        leading: Icon(Icons.calendar_today),
-                        title: Text('تاريخ الاستحقاق'),
-                        subtitle: Text('2026-12-30'),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: _addWarehouseDialog,
+                        icon: const Icon(Icons.add_business),
+                        label: const Text('إضافة مخزن / متجر جديد'),
+                      ),
+                      const SizedBox(height: 12),
+                      ...List.generate(warehouses.length, (i) {
+                        final w = warehouses[i];
+                        return RadioListTile<int>(
+                          value: i,
+                          groupValue: activeWarehouseIndex,
+                          title: Text(w.name),
+                          subtitle: Text(
+                              'الفرع: ${w.branch} • أصناف: ${w.items.length}'),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => activeWarehouseIndex = v);
+                            }
+                          },
+                        );
+                      }),
+                    ],
+                  ),
+                  ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.account_circle),
+                          title:
+                              Text(googleAccountEmail ?? 'لم يتم ربط حساب غوغل'),
+                          subtitle: Text(syncStatus),
+                          trailing: FilledButton(
+                            onPressed: () {
+                              setState(() {
+                                googleAccountEmail = googleAccountEmail == null
+                                    ? 'owner@gmail.com'
+                                    : null;
+                                syncStatus = googleAccountEmail == null
+                                    ? 'تم فصل الحساب'
+                                    : 'جاهز للمزامنة مع مشروع Firebase';
+                              });
+                            },
+                            child: Text(
+                              googleAccountEmail == null ? 'ربط غوغل' : 'فصل',
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SwitchListTile(
+                        title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
+                        subtitle: const Text(
+                          'تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الهواتف المرتبطة بالحساب',
+                        ),
+                        value: isMasterDevice,
+                        onChanged: (v) => setState(() => isMasterDevice = v),
                       ),
                     ],
                   ),
                 ],
               ),
             ),
-            // الملخص المالي السفلي بالليرة السورية أولاً
             Container(
               padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 8,
-                      offset: const Offset(0, -2))
-                ],
-              ),
-              child: Column(
+              color: Colors.white,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _summaryRow('الإجمالي الصافي', netTotalUsd, isBold: true),
-                  const SizedBox(height: 4),
-                  _summaryRow('المتبقي', remainingUsd,
-                      color: Colors.red.shade700),
+                  const Text(
+                    'قيمة المخزون الحالي',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  Text(
+                    formatMoney(subtotalNewSyp),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Color(0xFF1B5E20),
+                    ),
+                  ),
                 ],
               ),
             ),
           ],
         ),
         floatingActionButton: FloatingActionButton.extended(
-          onPressed: _addItemDialog,
+          onPressed: () => _addOrRestockDialog(),
           icon: const Icon(Icons.add),
           label: const Text('إضافة صنف'),
         ),
       ),
-    );
-  }
-
-  Widget _summaryRow(String label, double usd,
-      {bool isBold = false, Color? color}) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label,
-            style: TextStyle(
-                fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-                fontSize: 15)),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(
-              formatSyp(usd),
-              style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                  color: color ?? const Color(0xFF1B5E20)),
-            ),
-            Text(
-              '${usd.toStringAsFixed(2)} \$',
-              style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.grey.shade700),
-            ),
-          ],
-        ),
-      ],
     );
   }
 }
