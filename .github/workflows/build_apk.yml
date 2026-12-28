@@ -105,13 +105,13 @@ jobs:
       - name: Build Release APK
         run: |
           set -o pipefail
-          flutter build apk --release 2>&1 | tee build.log
+          flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
           EXIT_CODE=$?
           if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== ERROR SUMMARY ==="
-            grep -nE "(e: |FAILURE:|error:|Execution failed|Caused by:|Namespace not specified|requires SDK|desugar)" build.log | head -n 50 || true
-            echo "=== TAIL LOG ==="
-            tail -n 60 build.log || true
+            echo "=== FAILURE LINES ==="
+            grep -nE "(FAILURE:|What went wrong|Caused by:|Execution failed|error:|e: |A problem occurred)" build.log | tail -n 50 || true
+            echo "=== LAST 40 LINES ==="
+            tail -n 40 build.log || true
             exit $EXIT_CODE
           fi
 
