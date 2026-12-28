@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -10,14 +11,12 @@ import 'package:image_picker/image_picker.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
   String? firebaseError;
   try {
     await Firebase.initializeApp();
   } catch (e) {
     firebaseError = e.toString();
   }
-
   runApp(TeamApp(firebaseInitError: firebaseError));
 }
 
@@ -42,7 +41,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
+      home: TeamHomeScreen(firebaseInitError: firebaseError),
     );
   }
 }
@@ -67,6 +66,7 @@ class ProductItem {
   double get totalNewSyp => qty * priceNewSyp;
 
   Map<String, dynamic> toMap() => {
+        'id': id,
         'code': code,
         'name': name,
         'qty': qty,
@@ -74,9 +74,8 @@ class ProductItem {
         'imagePath': imagePath,
       };
 
-  factory ProductItem.fromMap(String id, Map<String, dynamic> map) =>
-      ProductItem(
-        id: id,
+  factory ProductItem.fromMap(Map<String, dynamic> map) => ProductItem(
+        id: (map['id'] ?? '').toString(),
         code: (map['code'] ?? '').toString(),
         name: (map['name'] ?? '').toString(),
         qty: (map['qty'] as num?)?.toInt() ?? 0,
@@ -158,13 +157,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       name: 'المخزن الرئيسي',
       branch: 'الفرع الرئيسي',
       items: [
-        ProductItem(
-          id: 'p1',
-          code: '1',
-          name: 'وصلات',
-          qty: 50,
-          priceNewSyp: 715.0,
-        ),
+        ProductItem(id: 'p1', code: '1', name: 'وصلات', qty: 50, priceNewSyp: 715.0),
       ],
     ),
   ];
@@ -214,16 +207,21 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     super.dispose();
   }
 
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   Future<void> _signInWithGoogle() async {
     if (widget.firebaseInitError != null) {
       _showSnack('Firebase غير مهيأ على هذا البناء.');
       return;
     }
     try {
-      final GoogleSignInAccount? account = await _googleSignIn.signIn();
+      final account = await _googleSignIn.signIn();
       if (account == null) return;
-      final GoogleSignInAuthentication auth = await account.authentication;
-      final OAuthCredential credential = GoogleAuthProvider.credential(
+      final auth = await account.authentication;
+      final credential = GoogleAuthProvider.credential(
         accessToken: auth.accessToken,
         idToken: auth.idToken,
       );
@@ -270,39 +268,34 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       syncStatus = 'متصل بفريق: $teamId';
     });
 
-    final teamDoc = FirebaseFirestore.instance.collection('teams').doc(teamId);
-    _teamSub = teamDoc.snapshots().listen((doc) {
+    _teamSub = FirebaseFirestore.instance
+        .collection('teams')
+        .doc(teamId)
+        .snapshots()
+        .listen((doc) {
       final data = doc.data();
       if (data == null || !mounted) return;
       final rawWarehouses = data['warehouses'] as List<dynamic>?;
       if (rawWarehouses == null || rawWarehouses.isEmpty) return;
 
-      final parsed = <WarehouseStore>[];
-      for (var i = 0; i < rawWarehouses.length; i++) {
-        final wMap = Map<String, dynamic>.from(rawWarehouses[i] as Map);
+      final parsed = rawWarehouses.map((entry) {
+        final wMap = Map<String, dynamic>.from(entry as Map);
         final rawItems = (wMap['items'] as List<dynamic>? ?? []);
-        final items = <ProductItem>[];
-        for (var j = 0; j < rawItems.length; j++) {
-          final itemMap = Map<String, dynamic>.from(rawItems[j] as Map);
-          items.add(ProductItem.fromMap('item_${i}_$j', itemMap));
-        }
-        parsed.add(
-          WarehouseStore(
-            id: (wMap['id'] ?? 'w_$i').toString(),
-            name: (wMap['name'] ?? 'مخزن').toString(),
-            branch: (wMap['branch'] ?? '').toString(),
-            items: items,
-          ),
+        return WarehouseStore(
+          id: (wMap['id'] ?? 'w').toString(),
+          name: (wMap['name'] ?? 'مخزن').toString(),
+          branch: (wMap['branch'] ?? '').toString(),
+          items: rawItems
+              .map((i) => ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
+              .toList(),
         );
-      }
+      }).toList();
 
       setState(() {
         warehouses
           ..clear()
           ..addAll(parsed);
-        if (activeWarehouseIndex >= warehouses.length) {
-          activeWarehouseIndex = 0;
-        }
+        if (activeWarehouseIndex >= warehouses.length) activeWarehouseIndex = 0;
         syncStatus = 'تمت المزامنة مع الفريق ($teamId)';
       });
     });
@@ -311,9 +304,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Future<void> _syncWarehousesToCloud() async {
     final user = _currentUser;
     final teamId = _teamId;
-    if (user == null || teamId == null || widget.firebaseInitError != null) {
-      return;
-    }
+    if (user == null || teamId == null || widget.firebaseInitError != null) return;
 
     final payload = warehouses
         .map((w) => {
@@ -346,15 +337,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           controller: ctrl,
           decoration: const InputDecoration(
             labelText: 'معرف الفريق (Team ID)',
-            hintText: 'مثال: team_12345678',
             border: OutlineInputBorder(),
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
           FilledButton(
             onPressed: () async {
               final id = ctrl.text.trim();
@@ -378,34 +365,21 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
-  void _showSnack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
   Future<void> _fetchExchangeRateFromSpTodayOnly() async {
     setState(() => isLoadingRate = true);
     try {
-      final res = await http
-          .get(
-            Uri.parse('https://sp-today.com/'),
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Android 14; Mobile)',
-              'Accept': 'text/html,application/xhtml+xml',
-            },
-          )
-          .timeout(const Duration(seconds: 8));
-
+      final res = await http.get(
+        Uri.parse('https://sp-today.com/'),
+        headers: {'User-Agent': 'Mozilla/5.0 (Android 14; Mobile)'},
+      ).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final cleanText = res.body
             .replaceAll(RegExp(r'<[^>]*>'), ' ')
             .replaceAll('&nbsp;', ' ')
             .replaceAll(',', '');
-        final usdMatch = RegExp(
-          r'(?:USD|دولار)[^\d]{0,40}(\d+(?:\.\d{1,2})?)',
-          caseSensitive: false,
-        ).firstMatch(cleanText);
-        final parsed = double.tryParse(usdMatch?.group(1) ?? '');
+        final match = RegExp(r'(?:USD|دولار)[^\d]{0,40}(\d+(?:\.\d{1,2})?)', caseSensitive: false)
+            .firstMatch(cleanText);
+        final parsed = double.tryParse(match?.group(1) ?? '');
         if (parsed != null && parsed > 0 && mounted) {
           setState(() {
             usdToNewSypRate = parsed;
@@ -444,8 +418,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
     if (source == null) return null;
     try {
-      final XFile? file =
-          await _picker.pickImage(source: source, imageQuality: 75);
+      final file = await _picker.pickImage(source: source, imageQuality: 75);
       return file?.path;
     } catch (e) {
       _showSnack('تعذر فتح الكاميرا: $e');
@@ -459,10 +432,143 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     return r'$' + usd.toStringAsFixed(2);
   }
 
+  bool _isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  double get dailySalesNewSyp {
+    final now = DateTime.now();
+    return sales
+        .where((s) => s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
+        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
+  }
+
+  double get weeklySalesNewSyp {
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    return sales
+        .where((s) => s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
+        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
+  }
+
+  void _addWarehouseDialog() {
+    final nameCtrl = TextEditingController();
+    final branchCtrl = TextEditingController(text: _branchCtrl.text);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('إضافة مخزن / متجر جديد'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم المخزن', border: OutlineInputBorder())),
+            const SizedBox(height: 10),
+            TextField(controller: branchCtrl, decoration: const InputDecoration(labelText: 'الفرع', border: OutlineInputBorder())),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () async {
+              if (nameCtrl.text.trim().isEmpty) return;
+              setState(() {
+                warehouses.add(WarehouseStore(
+                  id: 'w_${DateTime.now().millisecondsSinceEpoch}',
+                  name: nameCtrl.text.trim(),
+                  branch: branchCtrl.text.trim().isEmpty ? _branchCtrl.text : branchCtrl.text.trim(),
+                  items: [],
+                ));
+                activeWarehouseIndex = warehouses.length - 1;
+              });
+              await _syncWarehousesToCloud();
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _addOrRestockDialog({ProductItem? existing}) {
+    final isRestock = existing != null;
+    final nextCode = '${currentWarehouse.items.length + 1}';
+    final codeCtrl = TextEditingController(text: existing?.code ?? nextCode);
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
+    final priceCtrl = TextEditingController(text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '');
+    String? pickedImagePath = existing?.imagePath;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom + 16, left: 16, right: 16, top: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final path = await _captureOrPickImage(ctx);
+                  if (path != null) setModalState(() => pickedImagePath = path);
+                },
+                icon: const Icon(Icons.camera_alt),
+                label: Text(pickedImagePath == null ? 'تصوير / اختيار صورة' : 'تم إرفاق صورة'),
+              ),
+              const SizedBox(height: 10),
+              if (!isRestock) ...[
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم الصنف', border: OutlineInputBorder())),
+                const SizedBox(height: 10),
+                TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'الكود', border: OutlineInputBorder())),
+                const SizedBox(height: 10),
+              ],
+              Row(
+                children: [
+                  Expanded(child: TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: isRestock ? 'الزيادة (+)' : 'العدد', border: const OutlineInputBorder()))),
+                  const SizedBox(width: 8),
+                  Expanded(child: TextField(controller: priceCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'السعر (ل.س جديدة)', border: OutlineInputBorder()))),
+                ],
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () async {
+                  final qty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
+                  final price = double.tryParse(priceCtrl.text.trim()) ?? 0;
+                  if (qty <= 0) return;
+                  setState(() {
+                    if (isRestock) {
+                      existing.qty += qty;
+                      if (price > 0) existing.priceNewSyp = price;
+                      if (pickedImagePath != null) existing.imagePath = pickedImagePath;
+                    } else {
+                      if (nameCtrl.text.trim().isEmpty || price <= 0) return;
+                      currentWarehouse.items.add(ProductItem(
+                        id: 'p_${DateTime.now().millisecondsSinceEpoch}',
+                        code: codeCtrl.text.trim().isEmpty ? nextCode : codeCtrl.text.trim(),
+                        name: nameCtrl.text.trim(),
+                        qty: qty,
+                        priceNewSyp: price,
+                        imagePath: pickedImagePath,
+                      ));
+                    }
+                  });
+                  await _syncWarehousesToCloud();
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: Text(isRestock ? 'تأكيد الزيادة' : 'إضافة'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _sellDialog(ProductItem item) {
     final qtyCtrl = TextEditingController(text: '1');
     String? saleProofPath;
-
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -472,36 +578,22 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('المتوفر في ${currentWarehouse.name}: ${item.qty}'),
+              Text('المتوفر: ${item.qty}'),
               const SizedBox(height: 10),
-              TextField(
-                controller: qtyCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'الكمية المباعة (-)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
+              TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية المباعة', border: OutlineInputBorder())),
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
                   final path = await _captureOrPickImage(ctx);
-                  if (path != null) {
-                    setDialogState(() => saleProofPath = path);
-                  }
+                  if (path != null) setDialogState(() => saleProofPath = path);
                 },
                 icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم إرفاق الإثبات',
-                ),
+                label: Text(saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم الإرفاق'),
               ),
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
             FilledButton(
               onPressed: () async {
                 final soldQty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
@@ -511,18 +603,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 }
                 setState(() {
                   item.qty -= soldQty;
-                  sales.add(
-                    SaleEntry(
-                      warehouseId: currentWarehouse.id,
-                      itemCode: item.code,
-                      itemName: item.name,
-                      qtySold: soldQty,
-                      unitPriceNewSyp: item.priceNewSyp,
-                      timestamp: DateTime.now(),
-                      proofImagePath: saleProofPath,
-                      soldByEmail: _currentUser?.email,
-                    ),
-                  );
+                  sales.add(SaleEntry(
+                    warehouseId: currentWarehouse.id,
+                    itemCode: item.code,
+                    itemName: item.name,
+                    qtySold: soldQty,
+                    unitPriceNewSyp: item.priceNewSyp,
+                    timestamp: DateTime.now(),
+                    proofImagePath: saleProofPath,
+                    soldByEmail: _currentUser?.email,
+                  ));
                 });
                 await _syncWarehousesToCloud();
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -544,21 +634,19 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         appBar: AppBar(
           title: Text('تيم — ${currentWarehouse.name}'),
           actions: [
+            IconButton(icon: const Icon(Icons.storefront), onPressed: _addWarehouseDialog, tooltip: 'إضافة مخزن'),
+            IconButton(icon: const Icon(Icons.group_add), onPressed: _joinOrCreateTeamDialog, tooltip: 'الفريق'),
             IconButton(
-              icon: const Icon(Icons.group_add),
-              tooltip: 'إدارة الفريق',
-              onPressed: _joinOrCreateTeamDialog,
-            ),
-            IconButton(
-              icon: Icon(
-                _currentUser == null ? Icons.login : Icons.account_circle,
-              ),
-              tooltip: _currentUser == null
-                  ? 'ربط حساب Google'
-                  : _currentUser!.email ?? 'حساب Google',
+              icon: Icon(_currentUser == null ? Icons.login : Icons.account_circle),
               onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
+              tooltip: _currentUser?.email ?? 'ربط Google',
             ),
           ],
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: () => _addOrRestockDialog(),
+          icon: const Icon(Icons.add),
+          label: const Text('إضافة صنف'),
         ),
         body: Column(
           children: [
@@ -567,26 +655,48 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               color: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Text(
-                '$syncStatus | السعر: $rateSource (${lastRateUpdatedAt == null ? "—" : "${lastRateUpdatedAt!.hour}:${lastRateUpdatedAt!.minute}"})',
+                '$syncStatus | يومي: ${formatMoney(dailySalesNewSyp)} | أسبوعي: ${formatMoney(weeklySalesNewSyp)}',
                 style: const TextStyle(fontSize: 12),
               ),
             ),
+            if (warehouses.length > 1)
+              SizedBox(
+                height: 44,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: warehouses.length,
+                  itemBuilder: (ctx, i) => Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: ChoiceChip(
+                      label: Text(warehouses[i].name),
+                      selected: i == activeWarehouseIndex,
+                      onSelected: (_) => setState(() => activeWarehouseIndex = i),
+                    ),
+                  ),
+                ),
+              ),
             Expanded(
               child: ListView.builder(
                 itemCount: items.length,
                 itemBuilder: (ctx, i) {
                   final item = items[i];
                   return Card(
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     child: ListTile(
+                      leading: item.imagePath != null && File(item.imagePath!).existsSync()
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.file(File(item.imagePath!), width: 48, height: 48, fit: BoxFit.cover),
+                            )
+                          : const Icon(Icons.inventory_2),
                       title: Text('${item.name} (${item.code})'),
-                      subtitle: Text(
-                        'الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}',
-                      ),
-                      trailing: FilledButton(
-                        onPressed: () => _sellDialog(item),
-                        child: const Text('بيع'),
+                      subtitle: Text('الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(icon: const Icon(Icons.add_circle_outline), onPressed: () => _addOrRestockDialog(existing: item)),
+                          FilledButton(onPressed: () => _sellDialog(item), child: const Text('بيع')),
+                        ],
                       ),
                     ),
                   );
