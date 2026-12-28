@@ -1,24 +1,37 @@
 import 'dart:async';
-import 'dart:io';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
-void main() {
-  runApp(const TeamApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  String? firebaseError;
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    firebaseError = e.toString();
+  }
+
+  runApp(TeamApp(firebaseInitError: firebaseError));
 }
 
 class TeamApp extends StatelessWidget {
-  const TeamApp({super.key});
+  final String? firebaseInitError;
+  const TeamApp({super.key, this.firebaseInitError});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'تيم',
-      locale: const Locale('ar', 'SY'),
-      supportedLocales: const [Locale('ar', 'SY')],
+      locale: const Locale('ar'),
+      supportedLocales: const [Locale('ar'), Locale('ar', 'SY')],
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
@@ -29,12 +42,13 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: const TeamHomeScreen(),
+      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
     );
   }
 }
 
 class ProductItem {
+  String id;
   String code;
   String name;
   int qty;
@@ -42,6 +56,7 @@ class ProductItem {
   String? imagePath;
 
   ProductItem({
+    required this.id,
     required this.code,
     required this.name,
     required this.qty,
@@ -50,6 +65,24 @@ class ProductItem {
   });
 
   double get totalNewSyp => qty * priceNewSyp;
+
+  Map<String, dynamic> toMap() => {
+        'code': code,
+        'name': name,
+        'qty': qty,
+        'priceNewSyp': priceNewSyp,
+        'imagePath': imagePath,
+      };
+
+  factory ProductItem.fromMap(String id, Map<String, dynamic> map) =>
+      ProductItem(
+        id: id,
+        code: (map['code'] ?? '').toString(),
+        name: (map['name'] ?? '').toString(),
+        qty: (map['qty'] as num?)?.toInt() ?? 0,
+        priceNewSyp: (map['priceNewSyp'] as num?)?.toDouble() ?? 0.0,
+        imagePath: map['imagePath']?.toString(),
+      );
 }
 
 class SaleEntry {
@@ -60,6 +93,7 @@ class SaleEntry {
   final double unitPriceNewSyp;
   final DateTime timestamp;
   final String? proofImagePath;
+  final String? soldByEmail;
 
   SaleEntry({
     required this.warehouseId,
@@ -69,6 +103,7 @@ class SaleEntry {
     required this.unitPriceNewSyp,
     required this.timestamp,
     this.proofImagePath,
+    this.soldByEmail,
   });
 
   double get totalNewSyp => qtySold * unitPriceNewSyp;
@@ -89,7 +124,8 @@ class WarehouseStore {
 }
 
 class TeamHomeScreen extends StatefulWidget {
-  const TeamHomeScreen({super.key});
+  final String? firebaseInitError;
+  const TeamHomeScreen({super.key, this.firebaseInitError});
 
   @override
   State<TeamHomeScreen> createState() => _TeamHomeScreenState();
@@ -97,6 +133,7 @@ class TeamHomeScreen extends StatefulWidget {
 
 class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final ImagePicker _picker = ImagePicker();
+  final GoogleSignIn _googleSignIn = GoogleSignIn();
 
   bool showInNewSyp = true;
   double usdToNewSypRate = 142.0;
@@ -105,11 +142,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   bool isLoadingRate = false;
   Timer? _rateTimer;
 
+  User? _currentUser;
+  String? _teamId;
+  StreamSubscription<DocumentSnapshot>>? _teamSub;
+  StreamSubscription<User?>? _authSub;
+
   late final TextEditingController _merchantCtrl;
   late final TextEditingController _branchCtrl;
 
-  String? googleAccountEmail;
-  bool isMasterDevice = true;
   String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
 
   final List<WarehouseStore> warehouses = [
@@ -119,6 +159,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       branch: 'الفرع الرئيسي',
       items: [
         ProductItem(
+          id: 'p1',
           code: '1',
           name: 'وصلات',
           qty: 50,
@@ -128,7 +169,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     ),
   ];
   int activeWarehouseIndex = 0;
-
   final List<SaleEntry> sales = [];
 
   WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
@@ -138,6 +178,25 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     super.initState();
     _merchantCtrl = TextEditingController(text: 'الفرع الرئيسي');
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
+
+    if (widget.firebaseInitError != null) {
+      syncStatus = 'وضع محلي فقط (تعذر تهيئة Firebase)';
+    } else {
+      _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+        if (!mounted) return;
+        setState(() => _currentUser = user);
+        if (user != null) {
+          _loadUserTeamAndSubscribe(user);
+        } else {
+          _teamSub?.cancel();
+          setState(() {
+            _teamId = null;
+            syncStatus = 'غير مسجّل — اضغط لربط حساب Google';
+          });
+        }
+      });
+    }
+
     _fetchExchangeRateFromSpTodayOnly();
     _rateTimer = Timer.periodic(
       const Duration(minutes: 5),
@@ -147,19 +206,181 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   @override
   void dispose() {
+    _authSub?.cancel();
+    _teamSub?.cancel();
     _rateTimer?.cancel();
     _merchantCtrl.dispose();
     _branchCtrl.dispose();
     super.dispose();
   }
 
-  String _formatLastUpdate() {
-    final dt = lastRateUpdatedAt;
-    if (dt == null) return 'لم يُحدّث بعد';
-    final h = dt.hour.toString().padLeft(2, '0');
-    final m = dt.minute.toString().padLeft(2, '0');
-    final s = dt.second.toString().padLeft(2, '0');
-    return '$h:$m:$s';
+  Future<void> _signInWithGoogle() async {
+    if (widget.firebaseInitError != null) {
+      _showSnack('Firebase غير مهيأ على هذا البناء.');
+      return;
+    }
+    try {
+      final GoogleSignInAccount? account = await _googleSignIn.signIn();
+      if (account == null) return;
+      final GoogleSignInAuthentication auth = await account.authentication;
+      final OAuthCredential credential = GoogleAuthProvider.credential(
+        accessToken: auth.accessToken,
+        idToken: auth.idToken,
+      );
+      await FirebaseAuth.instance.signInWithCredential(credential);
+    } catch (e) {
+      _showSnack('فشل تسجيل الدخول بحساب Google: $e');
+    }
+  }
+
+  Future<void> _signOutGoogle() async {
+    await _googleSignIn.signOut();
+    await FirebaseAuth.instance.signOut();
+  }
+
+  Future<void> _loadUserTeamAndSubscribe(User user) async {
+    final db = FirebaseFirestore.instance;
+    final userRef = db.collection('users').doc(user.uid);
+    final snap = await userRef.get();
+    String? teamId = snap.data()?['teamId'] as String?;
+
+    if (teamId == null || teamId.isEmpty) {
+      teamId = 'team_${user.uid.substring(0, 8)}';
+      await userRef.set({
+        'email': user.email,
+        'teamId': teamId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      await db.collection('teams').doc(teamId).set({
+        'name': 'فريق ${user.displayName ?? user.email ?? "تيم"}',
+        'ownerId': user.uid,
+        'members': FieldValue.arrayUnion([user.uid]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    }
+
+    _subscribeToTeam(teamId);
+  }
+
+  void _subscribeToTeam(String teamId) {
+    _teamSub?.cancel();
+    setState(() {
+      _teamId = teamId;
+      syncStatus = 'متصل بفريق: $teamId';
+    });
+
+    final teamDoc = FirebaseFirestore.instance.collection('teams').doc(teamId);
+    _teamSub = teamDoc.snapshots().listen((doc) {
+      final data = doc.data();
+      if (data == null || !mounted) return;
+      final rawWarehouses = data['warehouses'] as List<dynamic>?;
+      if (rawWarehouses == null || rawWarehouses.isEmpty) return;
+
+      final parsed = <WarehouseStore>[];
+      for (var i = 0; i < rawWarehouses.length; i++) {
+        final wMap = Map<String, dynamic>.from(rawWarehouses[i] as Map);
+        final rawItems = (wMap['items'] as List<dynamic>? ?? []);
+        final items = <ProductItem>[];
+        for (var j = 0; j < rawItems.length; j++) {
+          final itemMap = Map<String, dynamic>.from(rawItems[j] as Map);
+          items.add(ProductItem.fromMap('item_${i}_$j', itemMap));
+        }
+        parsed.add(
+          WarehouseStore(
+            id: (wMap['id'] ?? 'w_$i').toString(),
+            name: (wMap['name'] ?? 'مخزن').toString(),
+            branch: (wMap['branch'] ?? '').toString(),
+            items: items,
+          ),
+        );
+      }
+
+      setState(() {
+        warehouses
+          ..clear()
+          ..addAll(parsed);
+        if (activeWarehouseIndex >= warehouses.length) {
+          activeWarehouseIndex = 0;
+        }
+        syncStatus = 'تمت المزامنة مع الفريق ($teamId)';
+      });
+    });
+  }
+
+  Future<void> _syncWarehousesToCloud() async {
+    final user = _currentUser;
+    final teamId = _teamId;
+    if (user == null || teamId == null || widget.firebaseInitError != null) {
+      return;
+    }
+
+    final payload = warehouses
+        .map((w) => {
+              'id': w.id,
+              'name': w.name,
+              'branch': w.branch,
+              'items': w.items.map((p) => p.toMap()).toList(),
+            })
+        .toList();
+
+    await FirebaseFirestore.instance.collection('teams').doc(teamId).set({
+      'warehouses': payload,
+      'members': FieldValue.arrayUnion([user.uid]),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> _joinOrCreateTeamDialog() async {
+    final user = _currentUser;
+    if (user == null) {
+      _showSnack('سجّل الدخول بحساب Google أولاً.');
+      return;
+    }
+    final ctrl = TextEditingController(text: _teamId ?? '');
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('ربط / الانضمام إلى فريق مشترك'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: 'معرف الفريق (Team ID)',
+            hintText: 'مثال: team_12345678',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final id = ctrl.text.trim();
+              if (id.isEmpty) return;
+              final db = FirebaseFirestore.instance;
+              await db.collection('users').doc(user.uid).set({
+                'email': user.email,
+                'teamId': id,
+              }, SetOptions(merge: true));
+              await db.collection('teams').doc(id).set({
+                'members': FieldValue.arrayUnion([user.uid]),
+                'updatedAt': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true));
+              _subscribeToTeam(id);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('انضمام ومزامنة'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _fetchExchangeRateFromSpTodayOnly() async {
@@ -180,12 +401,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             .replaceAll(RegExp(r'<[^>]*>'), ' ')
             .replaceAll('&nbsp;', ' ')
             .replaceAll(',', '');
-
         final usdMatch = RegExp(
           r'(?:USD|دولار)[^\d]{0,40}(\d+(?:\.\d{1,2})?)',
           caseSensitive: false,
         ).firstMatch(cleanText);
-
         final parsed = double.tryParse(usdMatch?.group(1) ?? '');
         if (parsed != null && parsed > 0 && mounted) {
           setState(() {
@@ -196,9 +415,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         }
       }
     } catch (_) {
-      if (mounted) {
-        setState(() => rateSource = 'تعذر الوصول لـ sp-today.com');
-      }
+      if (mounted) setState(() => rateSource = 'تعذر الوصول لـ sp-today.com');
     } finally {
       if (mounted) setState(() => isLoadingRate = false);
     }
@@ -227,367 +444,19 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
     if (source == null) return null;
     try {
-      final XFile? file = await _picker.pickImage(
-        source: source,
-        imageQuality: 75,
-      );
+      final XFile? file =
+          await _picker.pickImage(source: source, imageQuality: 75);
       return file?.path;
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر فتح الكاميرا: $e')),
-        );
-      }
+      _showSnack('تعذر فتح الكاميرا: $e');
       return null;
     }
   }
 
   String formatMoney(double newSypAmount) {
-    if (showInNewSyp) {
-      return '${newSypAmount.toStringAsFixed(1)} ل.س جديدة';
-    }
+    if (showInNewSyp) return '${newSypAmount.toStringAsFixed(1)} ل.س جديدة';
     final usd = usdToNewSypRate > 0 ? newSypAmount / usdToNewSypRate : 0.0;
     return r'$' + usd.toStringAsFixed(2);
-  }
-
-  bool _isSameDay(DateTime a, DateTime b) =>
-      a.year == b.year && a.month == b.month && a.day == b.day;
-
-  double get dailySalesNewSyp {
-    final now = DateTime.now();
-    return sales
-        .where((s) =>
-            s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
-        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
-  }
-
-  double get weeklySalesNewSyp {
-    final cutoff = DateTime.now().subtract(const Duration(days: 7));
-    return sales
-        .where((s) =>
-            s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
-        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
-  }
-
-  void _addWarehouseDialog() {
-    final nameCtrl = TextEditingController();
-    final branchCtrl = TextEditingController(text: _branchCtrl.text);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('إضافة مخزن / متجر جديد'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'اسم المخزن أو المتجر',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: branchCtrl,
-              decoration: const InputDecoration(
-                labelText: 'الفرع',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (nameCtrl.text.trim().isEmpty) return;
-              setState(() {
-                warehouses.add(
-                  WarehouseStore(
-                    id: 'w_${DateTime.now().millisecondsSinceEpoch}',
-                    name: nameCtrl.text.trim(),
-                    branch: branchCtrl.text.trim().isEmpty
-                        ? _branchCtrl.text
-                        : branchCtrl.text.trim(),
-                    items: [],
-                  ),
-                );
-                activeWarehouseIndex = warehouses.length - 1;
-              });
-              Navigator.pop(ctx);
-            },
-            child: const Text('حفظ المخزن'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _editItemDialog(ProductItem item) {
-    final nameCtrl = TextEditingController(text: item.name);
-    final codeCtrl = TextEditingController(text: item.code);
-    final qtyCtrl = TextEditingController(text: item.qty.toString());
-    final priceCtrl =
-        TextEditingController(text: item.priceNewSyp.toStringAsFixed(1));
-    String? pickedImagePath = item.imagePath;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('تعديل: ${item.name}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final path = await _captureOrPickImage(ctx);
-                    if (path != null) {
-                      setDialogState(() => pickedImagePath = path);
-                    }
-                  },
-                  icon: const Icon(Icons.camera_alt),
-                  label: Text(
-                    pickedImagePath == null
-                        ? 'إرفاق / تصوير صورة'
-                        : 'تغيير الصورة',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'اسم الصنف',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: codeCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'الكود',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: qtyCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'الكمية المتوفرة',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: priceCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'سعر القطعة (ل.س جديدة)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final name = nameCtrl.text.trim();
-                final code = codeCtrl.text.trim();
-                final qty = int.tryParse(qtyCtrl.text.trim());
-                final price = double.tryParse(priceCtrl.text.trim());
-                if (name.isEmpty || qty == null || qty < 0 || price == null || price < 0) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('يرجى إدخال بيانات صحيحة')),
-                  );
-                  return;
-                }
-                setState(() {
-                  item.name = name;
-                  item.code = code.isEmpty ? item.code : code;
-                  item.qty = qty;
-                  item.priceNewSyp = price;
-                  item.imagePath = pickedImagePath;
-                });
-                Navigator.pop(ctx);
-              },
-              child: const Text('حفظ التعديل'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _deleteItemDialog(int index) {
-    final item = currentWarehouse.items[index];
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('تأكيد الحذف'),
-        content: Text('هل تريد حذف الصنف "${item.name}" من المخزن؟'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () {
-              setState(() {
-                currentWarehouse.items.removeAt(index);
-              });
-              Navigator.pop(ctx);
-            },
-            child: const Text('حذف'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _addOrRestockDialog({ProductItem? existing}) {
-    final isRestock = existing != null;
-    final nextCode = '${currentWarehouse.items.length + 1}';
-    final codeCtrl = TextEditingController(text: existing?.code ?? nextCode);
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
-    final priceCtrl = TextEditingController(
-      text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '',
-    );
-    String? pickedImagePath = existing?.imagePath;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-            left: 16,
-            right: 16,
-            top: 16,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                isRestock ? 'إضافة كمية (زيادة المخزون)' : 'إضافة صنف جديد',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final path = await _captureOrPickImage(ctx);
-                  if (path != null) {
-                    setModalState(() => pickedImagePath = path);
-                  }
-                },
-                icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  pickedImagePath == null
-                      ? 'تصوير / اختيار صورة القطعة'
-                      : 'تم إرفاق صورة',
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (!isRestock)
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'اسم الصنف (مثلاً وصلات)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              if (!isRestock) const SizedBox(height: 10),
-              Row(
-                children: [
-                  if (!isRestock)
-                    Expanded(
-                      child: TextField(
-                        controller: codeCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'الكود',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                  if (!isRestock) const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: qtyCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: isRestock ? 'الكمية المضافة (+)' : 'العدد',
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: priceCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'السعر (ل.س جديدة)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              FilledButton.icon(
-                onPressed: () {
-                  final qty = int.tryParse(qtyCtrl.text) ?? 0;
-                  final price = double.tryParse(priceCtrl.text) ?? 0;
-                  if (qty <= 0) return;
-
-                  setState(() {
-                    if (isRestock) {
-                      existing.qty += qty;
-                      if (price > 0) existing.priceNewSyp = price;
-                      if (pickedImagePath != null) {
-                        existing.imagePath = pickedImagePath;
-                      }
-                    } else {
-                      if (nameCtrl.text.trim().isEmpty || price <= 0) return;
-                      currentWarehouse.items.add(
-                        ProductItem(
-                          code: codeCtrl.text.trim().isEmpty
-                              ? nextCode
-                              : codeCtrl.text.trim(),
-                          name: nameCtrl.text.trim(),
-                          qty: qty,
-                          priceNewSyp: price,
-                          imagePath: pickedImagePath,
-                        ),
-                      );
-                    }
-                  });
-                  Navigator.pop(ctx);
-                },
-                icon: const Icon(Icons.check),
-                label: Text(isRestock ? 'تأكيد الزيادة' : 'إضافة للمخزون'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   void _sellDialog(ProductItem item) {
@@ -621,11 +490,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     setDialogState(() => saleProofPath = path);
                   }
                 },
-                icon: const Icon(Icons.photo_camera),
+                icon: const Icon(Icons.camera_alt),
                 label: Text(
-                  saleProofPath == null
-                      ? 'كاميرا البيع (اختياري)'
-                      : 'تم إرفاق صورة البيع',
+                  saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم إرفاق الإثبات',
                 ),
               ),
             ],
@@ -636,32 +503,29 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               child: const Text('إلغاء'),
             ),
             FilledButton(
-              onPressed: () {
-                final sold = int.tryParse(qtyCtrl.text) ?? 0;
-                if (sold <= 0 || sold > item.qty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('الكمية غير صالحة أو أكبر من المتوفر'),
-                    ),
-                  );
+              onPressed: () async {
+                final soldQty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
+                if (soldQty <= 0 || soldQty > item.qty) {
+                  _showSnack('أدخل كمية صحيحة لا تتجاوز المتوفر.');
                   return;
                 }
                 setState(() {
-                  item.qty -= sold;
-                  sales.insert(
-                    0,
+                  item.qty -= soldQty;
+                  sales.add(
                     SaleEntry(
                       warehouseId: currentWarehouse.id,
                       itemCode: item.code,
                       itemName: item.name,
-                      qtySold: sold,
+                      qtySold: soldQty,
                       unitPriceNewSyp: item.priceNewSyp,
                       timestamp: DateTime.now(),
                       proofImagePath: saleProofPath,
+                      soldByEmail: _currentUser?.email,
                     ),
                   );
                 });
-                Navigator.pop(ctx);
+                await _syncWarehousesToCloud();
+                if (ctx.mounted) Navigator.pop(ctx);
               },
               child: const Text('تأكيد البيع'),
             ),
@@ -671,471 +535,65 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
-  void _editRateDialog() {
-    final ctrl = TextEditingController(text: usdToNewSypRate.toString());
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('سعر الصرف (للمقارنة مع الدولار)'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: '1 دولار = كم ل.س جديدة',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final v = double.tryParse(ctrl.text);
-              if (v != null && v > 0) {
-                setState(() {
-                  usdToNewSypRate = v;
-                  rateSource = 'يدوي';
-                  lastRateUpdatedAt = DateTime.now();
-                });
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('حفظ'),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final subtotalNewSyp = currentWarehouse.items
-        .fold(0.0, (sum, item) => sum + item.totalNewSyp);
-
-    return DefaultTabController(
-      length: 4,
+    final items = currentWarehouse.items;
+    return Directionality(
+      textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: Text('تيم • ${currentWarehouse.name}'),
-          backgroundColor: const Color(0xFF1B5E20),
-          foregroundColor: Colors.white,
+          title: Text('تيم — ${currentWarehouse.name}'),
           actions: [
             IconButton(
-              tooltip: 'تبديل العملة (ل.س جديدة / دولار)',
-              onPressed: () => setState(() => showInNewSyp = !showInNewSyp),
-              icon: Icon(
-                  showInNewSyp ? Icons.currency_exchange : Icons.attach_money),
+              icon: const Icon(Icons.group_add),
+              tooltip: 'إدارة الفريق',
+              onPressed: _joinOrCreateTeamDialog,
             ),
             IconButton(
-              tooltip: 'تحديث السعر من sp-today.com',
-              onPressed:
-                  isLoadingRate ? null : _fetchExchangeRateFromSpTodayOnly,
-              icon: isLoadingRate
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 2,
-                      ),
-                    )
-                  : const Icon(Icons.sync),
+              icon: Icon(
+                _currentUser == null ? Icons.login : Icons.account_circle,
+              ),
+              tooltip: _currentUser == null
+                  ? 'ربط حساب Google'
+                  : _currentUser!.email ?? 'حساب Google',
+              onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
             ),
           ],
-          bottom: const TabBar(
-            isScrollable: true,
-            labelColor: Colors.white,
-            unselectedLabelColor: Colors.white70,
-            indicatorColor: Colors.amber,
-            tabs: [
-              Tab(text: 'المخزون والبيع'),
-              Tab(text: 'المبيعات'),
-              Tab(text: 'المخازن والفرع'),
-              Tab(text: 'حساب غوغل'),
-            ],
-          ),
         ),
         body: Column(
           children: [
             Container(
+              width: double.infinity,
+              color: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              color: Colors.amber.shade100,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      onTap: _editRateDialog,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'العملة: ${showInNewSyp ? "ل.س جديدة" : "دولار"} | \$1 = ${usdToNewSypRate.toStringAsFixed(1)} ($rateSource)',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                            ),
-                          ),
-                          Text(
-                            'آخر تحديث: ${_formatLastUpdate()}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Colors.grey.shade800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  ChoiceChip(
-                    label: Text(
-                      showInNewSyp ? 'ل.س جديدة' : 'USD',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    selected: true,
-                    onSelected: (_) =>
-                        setState(() => showInNewSyp = !showInNewSyp),
-                  ),
-                ],
+              child: Text(
+                '$syncStatus | السعر: $rateSource (${lastRateUpdatedAt == null ? "—" : "${lastRateUpdatedAt!.hour}:${lastRateUpdatedAt!.minute}"})',
+                style: const TextStyle(fontSize: 12),
               ),
             ),
             Expanded(
-              child: TabBarView(
-                children: [
-                  ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-                    itemCount: currentWarehouse.items.length,
-                    itemBuilder: (ctx, i) {
-                      final item = currentWarehouse.items[i];
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  if (item.imagePath != null &&
-                                      File(item.imagePath!).existsSync())
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: Image.file(
-                                        File(item.imagePath!),
-                                        width: 52,
-                                        height: 52,
-                                        fit: BoxFit.cover,
-                                      ),
-                                    )
-                                  else
-                                    const CircleAvatar(
-                                      child: Icon(Icons.inventory_2),
-                                    ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item.name,
-                                          style: const TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        Text(
-                                            'كود: ${item.code} • المتوفر: ${item.qty}'),
-                                      ],
-                                    ),
-                                  ),
-                                  PopupMenuButton<String>(
-                                    tooltip: 'خيارات الصنف',
-                                    onSelected: (value) {
-                                      if (value == 'edit') {
-                                        _editItemDialog(item);
-                                      } else if (value == 'delete') {
-                                        _deleteItemDialog(i);
-                                      }
-                                    },
-                                    itemBuilder: (context) => const [
-                                      PopupMenuItem(
-                                        value: 'edit',
-                                        child: Row(
-                                          children: [
-                                            Icon(Icons.edit_outlined, size: 18),
-                                            SizedBox(width: 8),
-                                            Text('تعديل'),
-                                          ],
-                                        ),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'delete',
-                                        child: Row(
-                                          children: [
-                                            Icon(Icons.delete_outline,
-                                                size: 18, color: Colors.red),
-                                            SizedBox(width: 8),
-                                            Text('حذف',
-                                                style: TextStyle(
-                                                    color: Colors.red)),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              const Divider(),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'القطعة : ${formatMoney(item.priceNewSyp)}',
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: Colors.grey.shade700,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          'الإجمالي : ${formatMoney(item.totalNewSyp)}',
-                                          style: const TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.bold,
-                                            color: Color(0xFF1B5E20),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Row(
-                                    children: [
-                                      OutlinedButton.icon(
-                                        onPressed: () =>
-                                            _addOrRestockDialog(existing: item),
-                                        icon: const Icon(Icons.add, size: 16),
-                                        label: const Text('زيادة'),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      FilledButton.icon(
-                                        onPressed: item.qty > 0
-                                            ? () => _sellDialog(item)
-                                            : null,
-                                        icon: const Icon(Icons.point_of_sale,
-                                            size: 16),
-                                        label: const Text('مبيع'),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  ListView(
-                    padding: const EdgeInsets.all(12),
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Card(
-                              color: Colors.green.shade50,
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text('مبيعات اليوم',
-                                        style: TextStyle(
-                                            fontWeight: FontWeight.bold)),
-                                    const SizedBox(height: 6),
-                                    Text(formatMoney(dailySalesNewSyp),
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            color: Color(0xFF1B5E20))),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Card(
-                              color: Colors.blue.shade50,
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text('مبيعات الأسبوع',
-                                        style: TextStyle(
-                                            fontWeight: FontWeight.bold)),
-                                    const SizedBox(height: 6),
-                                    Text(formatMoney(weeklySalesNewSyp),
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            color: Colors.blueGrey)),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+              child: ListView.builder(
+                itemCount: items.length,
+                itemBuilder: (ctx, i) {
+                  final item = items[i];
+                  return Card(
+                    margin:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: ListTile(
+                      title: Text('${item.name} (${item.code})'),
+                      subtitle: Text(
+                        'الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}',
                       ),
-                      const SizedBox(height: 12),
-                      ...sales
-                          .where((s) => s.warehouseId == currentWarehouse.id)
-                          .map(
-                            (s) => Card(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              child: ListTile(
-                                title: Text(
-                                    '${s.itemName} (الكمية: ${s.qtySold})'),
-                                subtitle: Text('كود: ${s.itemCode}'),
-                                trailing: Text(
-                                  formatMoney(s.totalNewSyp),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF1B5E20),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                    ],
-                  ),
-                  ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      TextField(
-                        controller: _merchantCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'الاسم / التاجر',
-                          border: OutlineInputBorder(),
-                        ),
+                      trailing: FilledButton(
+                        onPressed: () => _sellDialog(item),
+                        child: const Text('بيع'),
                       ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: _branchCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'الفرع',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      FilledButton.icon(
-                        onPressed: _addWarehouseDialog,
-                        icon: const Icon(Icons.add_business),
-                        label: const Text('إضافة مخزن / متجر جديد'),
-                      ),
-                      const SizedBox(height: 12),
-                      ...List.generate(warehouses.length, (i) {
-                        final w = warehouses[i];
-                        final selected = i == activeWarehouseIndex;
-                        return Card(
-                          color: selected ? Colors.green.shade50 : null,
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            leading: Icon(
-                              selected
-                                  ? Icons.radio_button_checked
-                                  : Icons.radio_button_unchecked,
-                              color: selected
-                                  ? const Color(0xFF1B5E20)
-                                  : Colors.grey,
-                            ),
-                            title: Text(w.name),
-                            subtitle: Text(
-                              'الفرع: ${w.branch} • أصناف: ${w.items.length}',
-                            ),
-                            onTap: () =>
-                                setState(() => activeWarehouseIndex = i),
-                          ),
-                        );
-                      }),
-                    ],
-                  ),
-                  ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      Card(
-                        child: ListTile(
-                          leading: const Icon(Icons.account_circle),
-                          title:
-                              Text(googleAccountEmail ?? 'لم يتم ربط حساب غوغل'),
-                          subtitle: Text(syncStatus),
-                          trailing: FilledButton(
-                            onPressed: () {
-                              setState(() {
-                                googleAccountEmail = googleAccountEmail == null
-                                    ? 'owner@gmail.com'
-                                    : null;
-                                syncStatus = googleAccountEmail == null
-                                    ? 'تم فصل الحساب'
-                                    : 'جاهز للمزامنة مع مشروع Firebase';
-                              });
-                            },
-                            child: Text(
-                              googleAccountEmail == null ? 'ربط غوغل' : 'فصل',
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      SwitchListTile(
-                        title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
-                        subtitle: const Text(
-                          'تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الهواتف المرتبطة بالحساب',
-                        ),
-                        value: isMasterDevice,
-                        onChanged: (v) => setState(() => isMasterDevice = v),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.all(14),
-              color: Colors.white,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'قيمة المخزون الحالي',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                  Text(
-                    formatMoney(subtotalNewSyp),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                      color: Color(0xFF1B5E20),
                     ),
-                  ),
-                ],
+                  );
+                },
               ),
             ),
           ],
-        ),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: () => _addOrRestockDialog(),
-          icon: const Icon(Icons.add),
-          label: const Text('إضافة صنف'),
         ),
       ),
     );
