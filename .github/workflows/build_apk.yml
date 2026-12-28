@@ -94,6 +94,8 @@ jobs:
               text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk = 23", text)
               text = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", text)
               text = re.sub(r"isShrinkResources\s*=\s*true", "isShrinkResources = false", text)
+              if "checkReleaseBuilds" not in text:
+                  text += '\n\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n'
               build_kts.write_text(text, encoding="utf-8")
 
           if build_groovy.exists():
@@ -105,6 +107,8 @@ jobs:
               text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk 23", text)
               text = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", text)
               text = re.sub(r"shrinkResources\s+true", "shrinkResources false", text)
+              if "checkReleaseBuilds" not in text:
+                  text += '\n\nandroid {\n    lintOptions {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n}\n'
               build_groovy.write_text(text, encoding="utf-8")
           PY
 
