@@ -42,7 +42,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
+      home: TeamHomeScreen(firebaseInitError: firebaseError),
     );
   }
 }
@@ -63,6 +63,8 @@ class ProductItem {
     required this.priceNewSyp,
     this.imagePath,
   });
+
+  double get totalNewSyp => qty * priceNewSyp;
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -142,12 +144,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   User? _currentUser;
   String? _teamId;
-  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _teamSub;
+  StreamSubscription<DocumentSnapshot>>? _teamSub;
   StreamSubscription<User?>? _authSub;
 
+  late final TextEditingController _merchantCtrl;
   late final TextEditingController _branchCtrl;
 
-  String syncStatus = 'محلي (بانتظار ربط حساب Google)';
+  String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
 
   final List<WarehouseStore> warehouses = [
     WarehouseStore(
@@ -173,6 +176,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _merchantCtrl = TextEditingController(text: 'الفرع الرئيسي');
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
 
     if (widget.firebaseInitError != null) {
@@ -205,6 +209,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _authSub?.cancel();
     _teamSub?.cancel();
     _rateTimer?.cancel();
+    _merchantCtrl.dispose();
     _branchCtrl.dispose();
     super.dispose();
   }
@@ -239,36 +244,31 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   Future<void> _loadUserTeamAndSubscribe(User user) async {
-    try {
-      final db = FirebaseFirestore.instance;
-      final userRef = db.collection('users').doc(user.uid);
-      final snap = await userRef.get();
-      String? teamId = snap.data()?['teamId'] as String?;
+    final db = FirebaseFirestore.instance;
+    final userRef = db.collection('users').doc(user.uid);
+    final snap = await userRef.get();
+    String? teamId = snap.data()?['teamId'] as String?;
 
-      if (teamId == null || teamId.isEmpty) {
-        teamId = 'team_${user.uid.substring(0, 8)}';
-        await userRef.set({
-          'email': user.email,
-          'teamId': teamId,
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
+    if (teamId == null || teamId.isEmpty) {
+      teamId = 'team_${user.uid.substring(0, 8)}';
+      await userRef.set({
+        'email': user.email,
+        'teamId': teamId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
-        await db.collection('teams').doc(teamId).set({
-          'name': 'فريق ${user.displayName ?? user.email ?? "تيم"}',
-          'ownerId': user.uid,
-          'members': FieldValue.arrayUnion([user.uid]),
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
-      }
-
-      _subscribeToTeam(teamId);
-    } catch (e) {
-      _showSnack('تعذر تحميل الفريق: $e');
+      await db.collection('teams').doc(teamId).set({
+        'name': 'فريق ${user.displayName ?? user.email ?? "تيم"}',
+        'ownerId': user.uid,
+        'members': FieldValue.arrayUnion([user.uid]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
     }
+
+    _subscribeToTeam(teamId);
   }
 
   void _subscribeToTeam(String teamId) {
-    if (!mounted) return;
     _teamSub?.cancel();
     setState(() {
       _teamId = teamId;
@@ -306,7 +306,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         if (activeWarehouseIndex >= warehouses.length) activeWarehouseIndex = 0;
         syncStatus = 'تمت المزامنة مع الفريق ($teamId)';
       });
-    }, onError: (Object e) => _showSnack('خطأ في المزامنة: $e'));
+    });
   }
 
   Future<void> _syncWarehousesToCloud() async {
@@ -549,9 +549,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                existing != null
-                    ? 'زيادة مخزون: ${existing.name}'
-                    : 'إضافة صنف جديد',
+                isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد',
                 style:
                     const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
@@ -620,7 +618,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   final price = double.tryParse(priceCtrl.text.trim()) ?? 0;
                   if (qty <= 0) return;
                   setState(() {
-                    if (existing != null) {
+                    if (isRestock) {
                       existing.qty += qty;
                       if (price > 0) existing.priceNewSyp = price;
                       if (pickedImagePath != null) {
