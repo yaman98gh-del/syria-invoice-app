@@ -26,6 +26,30 @@ jobs:
             flutter create . --platforms=android
           fi
 
+      - name: Configure Android manifest and SDK for image_picker
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+              sed -i 's/<manifest[^>]*>/&\n    <uses-permission android:name="android.permission.CAMERA" \/>/' "$MANIFEST"
+            fi
+            if grep -q 'android:label="' "$MANIFEST"; then
+              sed -i 's/android:label="[^"]*"/android:label="تيم"/g' "$MANIFEST"
+            else
+              sed -i 's/<application/<application android:label="تيم"/' "$MANIFEST"
+            fi
+          fi
+          if [ -f "android/app/build.gradle" ]; then
+            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/' android/app/build.gradle || true
+            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 35/' android/app/build.gradle || true
+            sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 35/' android/app/build.gradle || true
+            sed -i 's/targetSdkVersion flutter.targetSdkVersion/targetSdkVersion 35/' android/app/build.gradle || true
+          fi
+          if [ -f "android/app/build.gradle.kts" ]; then
+            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/' android/app/build.gradle.kts || true
+            sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 35/' android/app/build.gradle.kts || true
+          fi
+
       - name: Get dependencies
         run: flutter pub get
 
