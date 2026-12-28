@@ -135,9 +135,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final ImagePicker _picker = ImagePicker();
   final GoogleSignIn _googleSignIn = GoogleSignIn();
 
+  int _selectedTab = 0;
   bool showInNewSyp = true;
-  double usdToNewSypRate = 142.0;
-  String rateSource = 'افتراضي (142.0)';
+  bool isMotherDevice = true;
+  double usdToNewSypRate = 141.5;
+  String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
   bool isLoadingRate = false;
   Timer? _rateTimer;
@@ -147,9 +149,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   StreamSubscription<DocumentSnapshot>>? _teamSub;
   StreamSubscription<User?>? _authSub;
 
-  late final TextEditingController _merchantCtrl;
   late final TextEditingController _branchCtrl;
-
   String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
 
   final List<WarehouseStore> warehouses = [
@@ -165,6 +165,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           qty: 50,
           priceNewSyp: 715.0,
         ),
+        ProductItem(
+          id: 'p2',
+          code: '1',
+          name: 'كفر',
+          qty: 0,
+          priceNewSyp: 0.0,
+        ),
       ],
     ),
   ];
@@ -176,7 +183,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   @override
   void initState() {
     super.initState();
-    _merchantCtrl = TextEditingController(text: 'الفرع الرئيسي');
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
 
     if (widget.firebaseInitError != null) {
@@ -209,7 +215,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _authSub?.cancel();
     _teamSub?.cancel();
     _rateTimer?.cancel();
-    _merchantCtrl.dispose();
     _branchCtrl.dispose();
     super.dispose();
   }
@@ -447,24 +452,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     return r'$' + usd.toStringAsFixed(2);
   }
 
-  bool _isSameDay(DateTime a, DateTime b) =>
-      a.year == b.year && a.month == b.month && a.day == b.day;
-
-  double get dailySalesNewSyp {
-    final now = DateTime.now();
-    return sales
-        .where((s) =>
-            s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
-        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
-  }
-
-  double get weeklySalesNewSyp {
-    final cutoff = DateTime.now().subtract(const Duration(days: 7));
-    return sales
-        .where((s) =>
-            s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
-        .fold(0.0, (sum, s) => sum + s.totalNewSyp);
-  }
+  double get currentStockValueNewSyp =>
+      currentWarehouse.items.fold(0.0, (sum, p) => sum + p.totalNewSyp);
 
   void _addWarehouseDialog() {
     final nameCtrl = TextEditingController();
@@ -657,7 +646,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('بيع: ${item.name}'),
+          title: Text('مبيع: ${item.name}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -721,110 +710,295 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
+  Widget _buildInventoryTab() {
+    final items = currentWarehouse.items;
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 90),
+      itemCount: items.length,
+      itemBuilder: (ctx, i) {
+        final item = items[i];
+        return Card(
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            style: const TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 4),
+                          Text('كود: ${item.code} • المتوفر: ${item.qty}'),
+                        ],
+                      ),
+                    ),
+                    if (item.imagePath != null &&
+                        File(item.imagePath!).existsSync())
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.file(
+                          File(item.imagePath!),
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                        ),
+                      )
+                    else
+                      const Icon(Icons.inventory_2, size: 32),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    FilledButton.icon(
+                      onPressed: item.qty > 0 ? () => _sellDialog(item) : null,
+                      icon: const Icon(Icons.point_of_sale),
+                      label: const Text('مبيع'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _addOrRestockDialog(existing: item),
+                      icon: const Icon(Icons.add),
+                      label: const Text('زيادة'),
+                    ),
+                    const Spacer(),
+                    Text('الإجمالي: ${formatMoney(item.totalNewSyp)}'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSalesTab() {
+    final wSales =
+        sales.where((s) => s.warehouseId == currentWarehouse.id).toList();
+    if (wSales.isEmpty) {
+      return const Center(child: Text('لا توجد مبيعات مسجلة في هذا المخزن.'));
+    }
+    return ListView.builder(
+      itemCount: wSales.length,
+      itemBuilder: (ctx, i) {
+        final s = wSales[wSales.length - 1 - i];
+        return Card(
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: ListTile(
+            title: Text('${s.itemName} (الكمية: ${s.qtySold})'),
+            subtitle: Text('الإجمالي: ${formatMoney(s.totalNewSyp)}'),
+            trailing: Text(
+              '${s.timestamp.hour.toString().padLeft(2, '0')}:${s.timestamp.minute.toString().padLeft(2, '0')}',
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildWarehousesTab() {
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        TextField(
+          controller: _branchCtrl,
+          decoration: const InputDecoration(
+            labelText: 'الفرع الافتراضي',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          onPressed: _addWarehouseDialog,
+          icon: const Icon(Icons.add_business),
+          label: const Text('إضافة مخزن جديد'),
+        ),
+        const SizedBox(height: 12),
+        ...List.generate(warehouses.length, (i) {
+          final w = warehouses[i];
+          return Card(
+            child: ListTile(
+              title: Text(w.name),
+              subtitle: Text(w.branch),
+              trailing: i == activeWarehouseIndex
+                  ? const Icon(Icons.check_circle, color: Color(0xFF1B5E20))
+                  : null,
+              onTap: () => setState(() => activeWarehouseIndex = i),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildGoogleAccountTab() {
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.account_circle, size: 36),
+            title: Text(_currentUser?.email ?? 'غير مسجّل'),
+            subtitle: Text(syncStatus),
+            trailing: FilledButton(
+              onPressed:
+                  _currentUser == null ? _signInWithGoogle : _signOutGoogle,
+              child: Text(_currentUser == null ? 'ربط' : 'فصل'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: SwitchListTile(
+            title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
+            subtitle:
+                const Text('تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الأجهزة'),
+            value: isMotherDevice,
+            onChanged: (val) => setState(() => isMotherDevice = val),
+          ),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: _joinOrCreateTeamDialog,
+          icon: const Icon(Icons.group_add),
+          label: const Text('تغيير / الانضمام إلى فريق'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final items = currentWarehouse.items;
+    final tabs = [
+      'المخزون والبيع',
+      'المبيعات',
+      'المخازن والفرع',
+      'حساب غوغل',
+    ];
+    final rateTime = lastRateUpdatedAt == null
+        ? ''
+        : '${lastRateUpdatedAt!.hour.toString().padLeft(2, '0')}:${lastRateUpdatedAt!.minute.toString().padLeft(2, '0')}:${lastRateUpdatedAt!.second.toString().padLeft(2, '0')}';
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: Text('تيم — ${currentWarehouse.name}'),
+          backgroundColor: const Color(0xFF1B5E20),
+          foregroundColor: Colors.white,
+          title: Text('تيم • ${currentWarehouse.name}'),
           actions: [
             IconButton(
-              icon: const Icon(Icons.storefront),
-              onPressed: _addWarehouseDialog,
-              tooltip: 'إضافة مخزن',
+              icon: const Icon(Icons.currency_exchange),
+              onPressed: () => setState(() => showInNewSyp = !showInNewSyp),
+              tooltip: 'تبديل العملة',
             ),
             IconButton(
-              icon: const Icon(Icons.group_add),
-              onPressed: _joinOrCreateTeamDialog,
-              tooltip: 'الفريق',
-            ),
-            IconButton(
-              icon: Icon(
-                _currentUser == null ? Icons.login : Icons.account_circle,
-              ),
-              onPressed:
-                  _currentUser == null ? _signInWithGoogle : _signOutGoogle,
-              tooltip: _currentUser?.email ?? 'ربط Google',
+              icon: isLoadingRate
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.refresh),
+              onPressed: _fetchExchangeRateFromSpTodayOnly,
+              tooltip: 'تحديث سعر الصرف',
             ),
           ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(46),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: List.generate(tabs.length, (index) {
+                  final selected = _selectedTab == index;
+                  return TextButton(
+                    onPressed: () => setState(() => _selectedTab = index),
+                    style: TextButton.styleFrom(
+                      foregroundColor:
+                          selected ? Colors.white : Colors.white70,
+                    ),
+                    child: Text(
+                      tabs[index],
+                      style: TextStyle(
+                        fontWeight:
+                            selected ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
+          ),
         ),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: () => _addOrRestockDialog(),
-          icon: const Icon(Icons.add),
-          label: const Text('إضافة صنف'),
-        ),
+        floatingActionButton: _selectedTab == 0
+            ? FloatingActionButton.extended(
+                backgroundColor: const Color(0xFFB7E1A1),
+                foregroundColor: const Color(0xFF1B5E20),
+                onPressed: () => _addOrRestockDialog(),
+                icon: const Icon(Icons.add),
+                label: const Text('إضافة صنف'),
+              )
+            : null,
         body: Column(
           children: [
             Container(
               width: double.infinity,
-              color: Colors.white,
+              color: const Color(0xFFFFF3C4),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Text(
-                '$syncStatus | يومي: ${formatMoney(dailySalesNewSyp)} | أسبوعي: ${formatMoney(weeklySalesNewSyp)}',
-                style: const TextStyle(fontSize: 12),
-              ),
-            ),
-            if (warehouses.length > 1)
-              SizedBox(
-                height: 44,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: warehouses.length,
-                  itemBuilder: (ctx, i) => Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: ChoiceChip(
-                      label: Text(warehouses[i].name),
-                      selected: i == activeWarehouseIndex,
-                      onSelected: (_) =>
-                          setState(() => activeWarehouseIndex = i),
+              child: Row(
+                children: [
+                  Chip(
+                    label: Text(
+                      showInNewSyp ? '✓ ل.س جديدة' : r'✓ دولار $',
                     ),
                   ),
-                ),
-              ),
-            Expanded(
-              child: ListView.builder(
-                itemCount: items.length,
-                itemBuilder: (ctx, i) {
-                  final item = items[i];
-                  return Card(
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: ListTile(
-                      leading: item.imagePath != null &&
-                              File(item.imagePath!).existsSync()
-                          ? ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Image.file(
-                                File(item.imagePath!),
-                                width: 48,
-                                height: 48,
-                                fit: BoxFit.cover,
-                              ),
-                            )
-                          : const Icon(Icons.inventory_2),
-                      title: Text('${item.name} (${item.code})'),
-                      subtitle: Text(
-                        'الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}',
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.add_circle_outline),
-                            onPressed: () =>
-                                _addOrRestockDialog(existing: item),
-                          ),
-                          FilledButton(
-                            onPressed: () => _sellDialog(item),
-                            child: const Text('بيع'),
-                          ),
-                        ],
-                      ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'العملة: ${showInNewSyp ? "ل.س جديدة" : "USD"} | 1\$ = $usdToNewSypRate ($rateSource)'
+                      '${rateTime.isEmpty ? "" : "\nآخر تحديث: $rateTime"}',
+                      style: const TextStyle(fontSize: 12),
                     ),
-                  );
-                },
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: IndexedStack(
+                index: _selectedTab,
+                children: [
+                  _buildInventoryTab(),
+                  _buildSalesTab(),
+                  _buildWarehousesTab(),
+                  _buildGoogleAccountTab(),
+                ],
+              ),
+            ),
+            Container(
+              width: double.infinity,
+              color: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('قيمة المخزون الحالي'),
+                  Text(
+                    formatMoney(currentStockValueNewSyp),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ],
               ),
             ),
           ],
