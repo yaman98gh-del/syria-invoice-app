@@ -68,7 +68,7 @@ jobs:
           gradle_props = Path("android/gradle.properties")
           if gradle_props.exists():
               props = gradle_props.read_text(encoding="utf-8")
-              props = re.sub(r"^org\.gradle\.jvmargs=.*$", "", props, flags=re.M)
+              props = re.sub(r"^org\.gradle\.jvmargs=.*$", "", props, flags=re.M).strip()
               props += "\norg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8\n"
               gradle_props.write_text(props, encoding="utf-8")
 
@@ -78,9 +78,21 @@ jobs:
           ]:
               if gradle_path.exists():
                   text = gradle_path.read_text(encoding="utf-8")
-                  text = re.sub(r"compileSdk\s*=?\s*[^\n]+", "compileSdk = 36", text)
-                  text = re.sub(r"targetSdk\s*=?\s*[^\n]+", "targetSdk = 36", text)
-                  text = re.sub(r"minSdk\s*=?\s*[^\n]+", "minSdk = 21", text)
+                  text = re.sub(
+                      r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)",
+                      "compileSdk = 36",
+                      text,
+                  )
+                  text = re.sub(
+                      r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)",
+                      "targetSdk = 36",
+                      text,
+                  )
+                  text = re.sub(
+                      r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)",
+                      "minSdk = 23",
+                      text,
+                  )
                   gradle_path.write_text(text, encoding="utf-8")
           PY
 
@@ -97,7 +109,7 @@ jobs:
           EXIT_CODE=$?
           if [ $EXIT_CODE -ne 0 ]; then
             echo "=== FIRST REAL ERRORS ==="
-            grep -nE "(^e: |FAILURE:|error:|Exception|Caused by:|Execution failed)" build.log | head -n 40 || true
+            grep -nE "(^e: |FAILURE:|error:|Exception|Caused by:|Execution failed|Could not determine)" build.log | head -n 60 || true
             exit $EXIT_CODE
           fi
 
