@@ -42,7 +42,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseError),
+      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
     );
   }
 }
@@ -640,8 +640,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   }
                   setState(() {
                     item.name = nameCtrl.text.trim();
-                    item.code =
-                        codeCtrl.text.trim().isEmpty ? item.code : codeCtrl.text.trim();
+                    item.code = codeCtrl.text.trim().isEmpty
+                        ? item.code
+                        : codeCtrl.text.trim();
                     item.qty = qty;
                     item.priceNewSyp = price;
                     item.imagePath = pickedImagePath;
