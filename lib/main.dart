@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 
 void main() {
   runApp(const TeamApp());
@@ -95,9 +96,11 @@ class TeamHomeScreen extends StatefulWidget {
 }
 
 class _TeamHomeScreenState extends State<TeamHomeScreen> {
+  final ImagePicker _picker = ImagePicker();
+
   bool showInNewSyp = true;
-  double usdToNewSypRate = 124.0;
-  String rateSource = 'بانتظار sp-today.com';
+  double usdToNewSypRate = 142.0;
+  String rateSource = 'افتراضي (142.0)';
   DateTime? lastRateUpdatedAt;
   bool isLoadingRate = false;
   Timer? _rateTimer;
@@ -116,7 +119,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       branch: 'الفرع الرئيسي',
       items: [
         ProductItem(
-          code: '23266',
+          code: '1',
           name: 'وصلات',
           qty: 50,
           priceNewSyp: 715.0,
@@ -201,6 +204,44 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
   }
 
+  Future<String?> _captureOrPickImage(BuildContext ctx) async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: ctx,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('تصوير بالكاميرا'),
+              onTap: () => Navigator.pop(sheetCtx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library),
+              title: const Text('اختيار من المعرض'),
+              onTap: () => Navigator.pop(sheetCtx, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return null;
+    try {
+      final XFile? file = await _picker.pickImage(
+        source: source,
+        imageQuality: 75,
+      );
+      return file?.path;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر فتح الكاميرا: $e')),
+        );
+      }
+      return null;
+    }
+  }
+
   String formatMoney(double newSypAmount) {
     if (showInNewSyp) {
       return '${newSypAmount.toStringAsFixed(1)} ل.س جديدة';
@@ -226,16 +267,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         .where((s) =>
             s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
         .fold(0.0, (sum, s) => sum + s.totalNewSyp);
-  }
-
-  void _showCameraSetupNotice(String actionLabel) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'لتفعيل الكاميرا في ($actionLabel): أضف image_picker في pubspec.yaml وصلاحية CAMERA في AndroidManifest.xml.',
-        ),
-      ),
-    );
   }
 
   void _addWarehouseDialog() {
@@ -297,9 +328,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   void _addOrRestockDialog({ProductItem? existing}) {
     final isRestock = existing != null;
-    final codeCtrl = TextEditingController(
-      text: existing?.code ?? '${23266 + currentWarehouse.items.length}',
-    );
+    final nextCode = '${currentWarehouse.items.length + 1}';
+    final codeCtrl = TextEditingController(text: existing?.code ?? nextCode);
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
     final priceCtrl = TextEditingController(
@@ -329,9 +359,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
-                onPressed: () {
-                  _showCameraSetupNotice('إضافة صورة القطعة');
-                  setModalState(() => pickedImagePath = null);
+                onPressed: () async {
+                  final path = await _captureOrPickImage(ctx);
+                  if (path != null) {
+                    setModalState(() => pickedImagePath = path);
+                  }
                 },
                 icon: const Icon(Icons.camera_alt),
                 label: Text(
@@ -405,7 +437,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       if (nameCtrl.text.trim().isEmpty || price <= 0) return;
                       currentWarehouse.items.add(
                         ProductItem(
-                          code: codeCtrl.text.trim(),
+                          code: codeCtrl.text.trim().isEmpty
+                              ? nextCode
+                              : codeCtrl.text.trim(),
                           name: nameCtrl.text.trim(),
                           qty: qty,
                           priceNewSyp: price,
@@ -451,12 +485,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
-                onPressed: () {
-                  _showCameraSetupNotice('تصوير عند البيع');
-                  setDialogState(() => saleProofPath = null);
+                onPressed: () async {
+                  final path = await _captureOrPickImage(ctx);
+                  if (path != null) {
+                    setDialogState(() => saleProofPath = path);
+                  }
                 },
                 icon: const Icon(Icons.photo_camera),
-                label: const Text('كاميرا البيع (اختياري)'),
+                label: Text(
+                  saleProofPath == null
+                      ? 'كاميرا البيع (اختياري)'
+                      : 'تم إرفاق صورة البيع',
+                ),
               ),
             ],
           ),
@@ -688,11 +728,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text(
-                                    'الإجمالي: ${formatMoney(item.totalNewSyp)}',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF1B5E20),
+                                  Expanded(
+                                    child: Text(
+                                      'الإجمالي: ${formatMoney(item.totalNewSyp)}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1B5E20),
+                                      ),
                                     ),
                                   ),
                                   Row(
