@@ -1,65 +1,4 @@
-name: Build Android APK
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-
-      - name: Recreate clean Android v2 project
-        run: |
-          rm -rf android
-          flutter create . --platforms=android --org com.team.app
-
-      - name: Write google-services.json
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          set -euo pipefail
-          test -n "$GOOGLE_SERVICES_JSON"
-          mkdir -p android/app
-          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-          test -s android/app/google-services.json
-          python3 - << 'PY'
-          import json
-          from pathlib import Path
-
-          data = json.loads(Path("android/app/google-services.json").read_text(encoding="utf-8"))
-          clients = data.get("client", [])
-          pkgs = [
-              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-              for c in clients
-          ]
-          project_id = data.get("project_info", {}).get("project_id", "")
-          assert project_id, "Missing project_id in google-services.json"
-          assert "com.team.app" in pkgs, f"Expected com.team.app in google-services.json, found: {pkgs}"
-          print(f"Verified google-services.json for project: {project_id} ({pkgs})")
-          PY
-
-      - name: Force clean lib/main.dart
-        run: |
-          set -euo pipefail
-          rm -rf lib
-          mkdir -p lib
-          python3 - << 'PY'
-          import base64
-          from pathlib import Path
-
-          code = r'''import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -219,7 +158,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       name: 'المخزن الرئيسي',
       branch: 'الفرع الرئيسي',
       items: [
-        ProductItem(id: 'p1', code: '1', name: 'وصلات', qty: 50, priceNewSyp: 715.0),
+        ProductItem(
+          id: 'p1',
+          code: '1',
+          name: 'وصلات',
+          qty: 50,
+          priceNewSyp: 715.0,
+        ),
       ],
     ),
   ];
@@ -348,7 +293,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           name: (wMap['name'] ?? 'مخزن').toString(),
           branch: (wMap['branch'] ?? '').toString(),
           items: rawItems
-              .map((i) => ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
+              .map((i) =>
+                  ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
               .toList(),
         );
       }).toList();
@@ -366,7 +312,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Future<void> _syncWarehousesToCloud() async {
     final user = _currentUser;
     final teamId = _teamId;
-    if (user == null || teamId == null || widget.firebaseInitError != null) return;
+    if (user == null || teamId == null || widget.firebaseInitError != null) {
+      return;
+    }
 
     final payload = warehouses
         .map((w) => {
@@ -403,7 +351,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
           FilledButton(
             onPressed: () async {
               final id = ctrl.text.trim();
@@ -502,14 +453,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   double get dailySalesNewSyp {
     final now = DateTime.now();
     return sales
-        .where((s) => s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
+        .where((s) =>
+            s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
         .fold(0.0, (sum, s) => sum + s.totalNewSyp);
   }
 
   double get weeklySalesNewSyp {
     final cutoff = DateTime.now().subtract(const Duration(days: 7));
     return sales
-        .where((s) => s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
+        .where((s) =>
+            s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
         .fold(0.0, (sum, s) => sum + s.totalNewSyp);
   }
 
@@ -523,13 +476,28 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم المخزن', border: OutlineInputBorder())),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'اسم المخزن',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 10),
-            TextField(controller: branchCtrl, decoration: const InputDecoration(labelText: 'الفرع', border: OutlineInputBorder())),
+            TextField(
+              controller: branchCtrl,
+              decoration: const InputDecoration(
+                labelText: 'الفرع',
+                border: OutlineInputBorder(),
+              ),
+            ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
           FilledButton(
             onPressed: () async {
               if (nameCtrl.text.trim().isEmpty) return;
@@ -537,7 +505,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 warehouses.add(WarehouseStore(
                   id: 'w_${DateTime.now().millisecondsSinceEpoch}',
                   name: nameCtrl.text.trim(),
-                  branch: branchCtrl.text.trim().isEmpty ? _branchCtrl.text : branchCtrl.text.trim(),
+                  branch: branchCtrl.text.trim().isEmpty
+                      ? _branchCtrl.text
+                      : branchCtrl.text.trim(),
                   items: [],
                 ));
                 activeWarehouseIndex = warehouses.length - 1;
@@ -558,7 +528,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final codeCtrl = TextEditingController(text: existing?.code ?? nextCode);
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
-    final priceCtrl = TextEditingController(text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '');
+    final priceCtrl = TextEditingController(
+      text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '',
+    );
     String? pickedImagePath = existing?.imagePath;
 
     showModalBottomSheet(
@@ -566,12 +538,21 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom + 16, left: 16, right: 16, top: 16),
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+            left: 16,
+            right: 16,
+            top: 16,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              Text(
+                isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد',
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
@@ -579,20 +560,55 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   if (path != null) setModalState(() => pickedImagePath = path);
                 },
                 icon: const Icon(Icons.camera_alt),
-                label: Text(pickedImagePath == null ? 'تصوير / اختيار صورة' : 'تم إرفاق صورة'),
+                label: Text(
+                  pickedImagePath == null
+                      ? 'تصوير / اختيار صورة'
+                      : 'تم إرفاق صورة',
+                ),
               ),
               const SizedBox(height: 10),
               if (!isRestock) ...[
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم الصنف', border: OutlineInputBorder())),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم الصنف',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
                 const SizedBox(height: 10),
-                TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'الكود', border: OutlineInputBorder())),
+                TextField(
+                  controller: codeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'الكود',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
                 const SizedBox(height: 10),
               ],
               Row(
                 children: [
-                  Expanded(child: TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: isRestock ? 'الزيادة (+)' : 'العدد', border: const OutlineInputBorder()))),
+                  Expanded(
+                    child: TextField(
+                      controller: qtyCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: isRestock ? 'الزيادة (+)' : 'العدد',
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
                   const SizedBox(width: 8),
-                  Expanded(child: TextField(controller: priceCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'السعر (ل.س جديدة)', border: OutlineInputBorder()))),
+                  Expanded(
+                    child: TextField(
+                      controller: priceCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'السعر (ل.س جديدة)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 12),
@@ -605,12 +621,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     if (isRestock) {
                       existing.qty += qty;
                       if (price > 0) existing.priceNewSyp = price;
-                      if (pickedImagePath != null) existing.imagePath = pickedImagePath;
+                      if (pickedImagePath != null) {
+                        existing.imagePath = pickedImagePath;
+                      }
                     } else {
                       if (nameCtrl.text.trim().isEmpty || price <= 0) return;
                       currentWarehouse.items.add(ProductItem(
                         id: 'p_${DateTime.now().millisecondsSinceEpoch}',
-                        code: codeCtrl.text.trim().isEmpty ? nextCode : codeCtrl.text.trim(),
+                        code: codeCtrl.text.trim().isEmpty
+                            ? nextCode
+                            : codeCtrl.text.trim(),
                         name: nameCtrl.text.trim(),
                         qty: qty,
                         priceNewSyp: price,
@@ -644,7 +664,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             children: [
               Text('المتوفر: ${item.qty}'),
               const SizedBox(height: 10),
-              TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية المباعة', border: OutlineInputBorder())),
+              TextField(
+                controller: qtyCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'الكمية المباعة',
+                  border: OutlineInputBorder(),
+                ),
+              ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
@@ -652,12 +679,17 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   if (path != null) setDialogState(() => saleProofPath = path);
                 },
                 icon: const Icon(Icons.camera_alt),
-                label: Text(saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم الإرفاق'),
+                label: Text(
+                  saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم الإرفاق',
+                ),
               ),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
             FilledButton(
               onPressed: () async {
                 final soldQty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
@@ -698,11 +730,22 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         appBar: AppBar(
           title: Text('تيم — ${currentWarehouse.name}'),
           actions: [
-            IconButton(icon: const Icon(Icons.storefront), onPressed: _addWarehouseDialog, tooltip: 'إضافة مخزن'),
-            IconButton(icon: const Icon(Icons.group_add), onPressed: _joinOrCreateTeamDialog, tooltip: 'الفريق'),
             IconButton(
-              icon: Icon(_currentUser == null ? Icons.login : Icons.account_circle),
-              onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
+              icon: const Icon(Icons.storefront),
+              onPressed: _addWarehouseDialog,
+              tooltip: 'إضافة مخزن',
+            ),
+            IconButton(
+              icon: const Icon(Icons.group_add),
+              onPressed: _joinOrCreateTeamDialog,
+              tooltip: 'الفريق',
+            ),
+            IconButton(
+              icon: Icon(
+                _currentUser == null ? Icons.login : Icons.account_circle,
+              ),
+              onPressed:
+                  _currentUser == null ? _signInWithGoogle : _signOutGoogle,
               tooltip: _currentUser?.email ?? 'ربط Google',
             ),
           ],
@@ -734,7 +777,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     child: ChoiceChip(
                       label: Text(warehouses[i].name),
                       selected: i == activeWarehouseIndex,
-                      onSelected: (_) => setState(() => activeWarehouseIndex = i),
+                      onSelected: (_) =>
+                          setState(() => activeWarehouseIndex = i),
                     ),
                   ),
                 ),
@@ -745,21 +789,37 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 itemBuilder: (ctx, i) {
                   final item = items[i];
                   return Card(
-                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    margin:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     child: ListTile(
-                      leading: item.imagePath != null && File(item.imagePath!).existsSync()
+                      leading: item.imagePath != null &&
+                              File(item.imagePath!).existsSync()
                           ? ClipRRect(
                               borderRadius: BorderRadius.circular(8),
-                              child: Image.file(File(item.imagePath!), width: 48, height: 48, fit: BoxFit.cover),
+                              child: Image.file(
+                                File(item.imagePath!),
+                                width: 48,
+                                height: 48,
+                                fit: BoxFit.cover,
+                              ),
                             )
                           : const Icon(Icons.inventory_2),
                       title: Text('${item.name} (${item.code})'),
-                      subtitle: Text('الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}'),
+                      subtitle: Text(
+                        'الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}',
+                      ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          IconButton(icon: const Icon(Icons.add_circle_outline), onPressed: () => _addOrRestockDialog(existing: item)),
-                          FilledButton(onPressed: () => _sellDialog(item), child: const Text('بيع')),
+                          IconButton(
+                            icon: const Icon(Icons.add_circle_outline),
+                            onPressed: () =>
+                                _addOrRestockDialog(existing: item),
+                          ),
+                          FilledButton(
+                            onPressed: () => _sellDialog(item),
+                            child: const Text('بيع'),
+                          ),
                         ],
                       ),
                     ),
@@ -773,177 +833,3 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 }
-'''
-          out = Path("lib/main.dart")
-          out.write_text(code, encoding="utf-8")
-          lines = code.splitlines()
-          print(f"Wrote clean lib/main.dart ({len(lines)} lines)")
-          assert "/*" not in code and "*/" not in code
-          PY
-
-      - name: Configure AndroidManifest, Gradle, Firebase, and SDK for Team
-        run: |
-          python3 - << 'PY'
-          import re
-          from pathlib import Path
-
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          manifest.write_text(
-              """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-                  <uses-permission android:name="android.permission.CAMERA" />
-                  <uses-permission android:name="android.permission.INTERNET" />
-                  <application
-                      android:label="تيم"
-                      android:name="${applicationName}"
-                      android:icon="@mipmap/ic_launcher"
-                      android:usesCleartextTraffic="true">
-                      <activity
-                          android:name=".MainActivity"
-                          android:exported="true"
-                          android:launchMode="singleTop"
-                          android:taskAffinity=""
-                          android:theme="@style/LaunchTheme"
-                          android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-                          android:hardwareAccelerated="true"
-                          android:windowSoftInputMode="adjustResize">
-                          <meta-data
-                              android:name="io.flutter.embedding.android.NormalTheme"
-                              android:resource="@style/NormalTheme" />
-                          <intent-filter>
-                              <action android:name="android.intent.action.MAIN" />
-                              <category android:name="android.intent.category.LAUNCHER" />
-                          </intent-filter>
-                      </activity>
-                      <meta-data
-                          android:name="flutterEmbedding"
-                          android:value="2" />
-                  </application>
-              </manifest>
-              """,
-              encoding="utf-8",
-          )
-
-          gradle_props = Path("android/gradle.properties")
-          if gradle_props.exists():
-              props = gradle_props.read_text(encoding="utf-8")
-              props = re.sub(r"^org\.gradle\.jvmargs=.*$", "", props, flags=re.M).strip()
-              extra_props = [
-                  "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8",
-                  "android.useAndroidX=true",
-                  "android.suppressUnsupportedCompileSdk=36",
-              ]
-              for item in extra_props:
-                  key = item.split("=", 1)[0]
-                  if key not in props:
-                      props += f"\n{item}"
-              gradle_props.write_text(props.strip() + "\n", encoding="utf-8")
-
-          settings_kts = Path("android/settings.gradle.kts")
-          if settings_kts.exists():
-              stext = settings_kts.read_text(encoding="utf-8")
-              if "com.google.gms.google-services" not in stext:
-                  stext = re.sub(
-                      r'(plugins\s*\{)',
-                      r'\1\n    id("com.google.gms.google-services") version "4.4.2" apply false',
-                      stext,
-                      count=1,
-                  )
-                  settings_kts.write_text(stext, encoding="utf-8")
-
-          settings_groovy = Path("android/settings.gradle")
-          if settings_groovy.exists():
-              stext = settings_groovy.read_text(encoding="utf-8")
-              if "com.google.gms.google-services" not in stext:
-                  stext = re.sub(
-                      r'(plugins\s*\{)',
-                      r'\1\n    id "com.google.gms.google-services" version "4.4.2" apply false',
-                      stext,
-                      count=1,
-                  )
-                  settings_groovy.write_text(stext, encoding="utf-8")
-
-          build_kts = Path("android/app/build.gradle.kts")
-          build_groovy = Path("android/app/build.gradle")
-
-          if build_kts.exists():
-              text = build_kts.read_text(encoding="utf-8")
-              if "com.google.gms.google-services" not in text:
-                  text = text.replace(
-                      'id("dev.flutter.flutter-gradle-plugin")',
-                      'id("dev.flutter.flutter-gradle-plugin")\n    id("com.google.gms.google-services")',
-                      1,
-                  )
-              text = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "com.team.app"', text)
-              if "namespace =" not in text:
-                  text = re.sub(r"(android\s*\{)", r'\1\n    namespace = "com.team.app"', text, count=1)
-              text = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.team.app"', text)
-              text = re.sub(r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", text)
-              text = re.sub(r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", text)
-              text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk = 23", text)
-              text = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", text)
-              text = re.sub(r"isShrinkResources\s*=\s*true", "isShrinkResources = false", text)
-              if "checkReleaseBuilds" not in text:
-                  text += '\n\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n'
-              build_kts.write_text(text, encoding="utf-8")
-
-          if build_groovy.exists():
-              text = build_groovy.read_text(encoding="utf-8")
-              if "com.google.gms.google-services" not in text:
-                  text = text.replace(
-                      "apply plugin: 'dev.flutter.flutter-gradle-plugin'",
-                      "apply plugin: 'dev.flutter.flutter-gradle-plugin'\napply plugin: 'com.google.gms.google-services'",
-                      1,
-                  )
-              text = re.sub(r"namespace\s+['\"][^'\"]+['\"]", 'namespace "com.team.app"', text)
-              if "namespace " not in text:
-                  text = re.sub(r"(android\s*\{)", r'\1\n    namespace "com.team.app"', text, count=1)
-              text = re.sub(r"applicationId\s+['\"][^'\"]+['\"]", 'applicationId "com.team.app"', text)
-              text = re.sub(r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", text)
-              text = re.sub(r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk 36", text)
-              text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk 23", text)
-              text = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", text)
-              text = re.sub(r"shrinkResources\s+true", "shrinkResources false", text)
-              if "checkReleaseBuilds" not in text:
-                  text += '\n\nandroid {\n    lintOptions {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n}\n'
-              build_groovy.write_text(text, encoding="utf-8")
-          PY
-
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Analyze app code
-        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
-
-      - name: Build Release APK
-        run: |
-          set -o pipefail
-          flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
-          EXIT_CODE=${PIPESTATUS[0]}
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "=== EXACT ERROR EXCERPT ==="
-            grep -n -C 4 -E "(> Task .* FAILED|FAILURE:|e: .*/|error: |Caused by:)" build.log | head -n 60 || true
-            exit "$EXIT_CODE"
-          fi
-
-      - name: Collect APK outputs
-        run: |
-          set -euo pipefail
-          mkdir -p release_apks
-          find build -type f -name "*.apk" -print -exec cp -f {} release_apks/ \;
-          ls -lh release_apks/
-          test -n "$(ls -A release_apks/)"
-
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
-
-      - name: Upload APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: syria-invoice-apk
-          path: release_apks/*.apk
-          if-no-files-found: error
