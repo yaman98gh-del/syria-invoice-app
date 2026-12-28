@@ -50,12 +50,16 @@ jobs:
           print(f"Verified google-services.json for project: {project_id} ({pkgs})")
           PY
 
-      - name: Write clean lib/main.dart
+      - name: Force clean lib/main.dart
         run: |
           set -euo pipefail
+          rm -rf lib
           mkdir -p lib
-          cat << 'DART' > lib/main.dart
-import 'dart:async';
+          python3 - << 'PY'
+          import base64
+          from pathlib import Path
+
+          code = r'''import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -215,13 +219,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       name: 'المخزن الرئيسي',
       branch: 'الفرع الرئيسي',
       items: [
-        ProductItem(
-          id: 'p1',
-          code: '1',
-          name: 'وصلات',
-          qty: 50,
-          priceNewSyp: 715.0,
-        ),
+        ProductItem(id: 'p1', code: '1', name: 'وصلات', qty: 50, priceNewSyp: 715.0),
       ],
     ),
   ];
@@ -350,8 +348,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           name: (wMap['name'] ?? 'مخزن').toString(),
           branch: (wMap['branch'] ?? '').toString(),
           items: rawItems
-              .map((i) =>
-                  ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
+              .map((i) => ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
               .toList(),
         );
       }).toList();
@@ -369,9 +366,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Future<void> _syncWarehousesToCloud() async {
     final user = _currentUser;
     final teamId = _teamId;
-    if (user == null || teamId == null || widget.firebaseInitError != null) {
-      return;
-    }
+    if (user == null || teamId == null || widget.firebaseInitError != null) return;
 
     final payload = warehouses
         .map((w) => {
@@ -408,10 +403,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
           FilledButton(
             onPressed: () async {
               final id = ctrl.text.trim();
@@ -510,16 +502,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   double get dailySalesNewSyp {
     final now = DateTime.now();
     return sales
-        .where(
-            (s) => s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
+        .where((s) => s.warehouseId == currentWarehouse.id && _isSameDay(s.timestamp, now))
         .fold(0.0, (sum, s) => sum + s.totalNewSyp);
   }
 
   double get weeklySalesNewSyp {
     final cutoff = DateTime.now().subtract(const Duration(days: 7));
     return sales
-        .where(
-            (s) => s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
+        .where((s) => s.warehouseId == currentWarehouse.id && s.timestamp.isAfter(cutoff))
         .fold(0.0, (sum, s) => sum + s.totalNewSyp);
   }
 
@@ -533,28 +523,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'اسم المخزن',
-                border: OutlineInputBorder(),
-              ),
-            ),
+            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم المخزن', border: OutlineInputBorder())),
             const SizedBox(height: 10),
-            TextField(
-              controller: branchCtrl,
-              decoration: const InputDecoration(
-                labelText: 'الفرع',
-                border: OutlineInputBorder(),
-              ),
-            ),
+            TextField(controller: branchCtrl, decoration: const InputDecoration(labelText: 'الفرع', border: OutlineInputBorder())),
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
           FilledButton(
             onPressed: () async {
               if (nameCtrl.text.trim().isEmpty) return;
@@ -562,9 +537,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 warehouses.add(WarehouseStore(
                   id: 'w_${DateTime.now().millisecondsSinceEpoch}',
                   name: nameCtrl.text.trim(),
-                  branch: branchCtrl.text.trim().isEmpty
-                      ? _branchCtrl.text
-                      : branchCtrl.text.trim(),
+                  branch: branchCtrl.text.trim().isEmpty ? _branchCtrl.text : branchCtrl.text.trim(),
                   items: [],
                 ));
                 activeWarehouseIndex = warehouses.length - 1;
@@ -585,9 +558,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final codeCtrl = TextEditingController(text: existing?.code ?? nextCode);
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
-    final priceCtrl = TextEditingController(
-      text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '',
-    );
+    final priceCtrl = TextEditingController(text: existing != null ? existing.priceNewSyp.toStringAsFixed(1) : '');
     String? pickedImagePath = existing?.imagePath;
 
     showModalBottomSheet(
@@ -595,21 +566,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-            left: 16,
-            right: 16,
-            top: 16,
-          ),
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom + 16, left: 16, right: 16, top: 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
+              Text(isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
@@ -617,55 +579,20 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   if (path != null) setModalState(() => pickedImagePath = path);
                 },
                 icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  pickedImagePath == null
-                      ? 'تصوير / اختيار صورة'
-                      : 'تم إرفاق صورة',
-                ),
+                label: Text(pickedImagePath == null ? 'تصوير / اختيار صورة' : 'تم إرفاق صورة'),
               ),
               const SizedBox(height: 10),
               if (!isRestock) ...[
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'اسم الصنف',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم الصنف', border: OutlineInputBorder())),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: codeCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'الكود',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
+                TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'الكود', border: OutlineInputBorder())),
                 const SizedBox(height: 10),
               ],
               Row(
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: qtyCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: isRestock ? 'الزيادة (+)' : 'العدد',
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
+                  Expanded(child: TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: isRestock ? 'الزيادة (+)' : 'العدد', border: const OutlineInputBorder()))),
                   const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: priceCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'السعر (ل.س جديدة)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
+                  Expanded(child: TextField(controller: priceCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'السعر (ل.س جديدة)', border: OutlineInputBorder()))),
                 ],
               ),
               const SizedBox(height: 12),
@@ -678,16 +605,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     if (isRestock) {
                       existing.qty += qty;
                       if (price > 0) existing.priceNewSyp = price;
-                      if (pickedImagePath != null) {
-                        existing.imagePath = pickedImagePath;
-                      }
+                      if (pickedImagePath != null) existing.imagePath = pickedImagePath;
                     } else {
                       if (nameCtrl.text.trim().isEmpty || price <= 0) return;
                       currentWarehouse.items.add(ProductItem(
                         id: 'p_${DateTime.now().millisecondsSinceEpoch}',
-                        code: codeCtrl.text.trim().isEmpty
-                            ? nextCode
-                            : codeCtrl.text.trim(),
+                        code: codeCtrl.text.trim().isEmpty ? nextCode : codeCtrl.text.trim(),
                         name: nameCtrl.text.trim(),
                         qty: qty,
                         priceNewSyp: price,
@@ -721,14 +644,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             children: [
               Text('المتوفر: ${item.qty}'),
               const SizedBox(height: 10),
-              TextField(
-                controller: qtyCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'الكمية المباعة',
-                  border: OutlineInputBorder(),
-                ),
-              ),
+              TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية المباعة', border: OutlineInputBorder())),
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
@@ -736,17 +652,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   if (path != null) setDialogState(() => saleProofPath = path);
                 },
                 icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم الإرفاق',
-                ),
+                label: Text(saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم الإرفاق'),
               ),
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
             FilledButton(
               onPressed: () async {
                 final soldQty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
@@ -787,20 +698,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         appBar: AppBar(
           title: Text('تيم — ${currentWarehouse.name}'),
           actions: [
+            IconButton(icon: const Icon(Icons.storefront), onPressed: _addWarehouseDialog, tooltip: 'إضافة مخزن'),
+            IconButton(icon: const Icon(Icons.group_add), onPressed: _joinOrCreateTeamDialog, tooltip: 'الفريق'),
             IconButton(
-              icon: const Icon(Icons.storefront),
-              onPressed: _addWarehouseDialog,
-              tooltip: 'إضافة مخزن',
-            ),
-            IconButton(
-              icon: const Icon(Icons.group_add),
-              onPressed: _joinOrCreateTeamDialog,
-              tooltip: 'الفريق',
-            ),
-            IconButton(
-              icon: Icon(
-                _currentUser == null ? Icons.login : Icons.account_circle,
-              ),
+              icon: Icon(_currentUser == null ? Icons.login : Icons.account_circle),
               onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
               tooltip: _currentUser?.email ?? 'ربط Google',
             ),
@@ -844,37 +745,21 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 itemBuilder: (ctx, i) {
                   final item = items[i];
                   return Card(
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     child: ListTile(
-                      leading: item.imagePath != null &&
-                              File(item.imagePath!).existsSync()
+                      leading: item.imagePath != null && File(item.imagePath!).existsSync()
                           ? ClipRRect(
                               borderRadius: BorderRadius.circular(8),
-                              child: Image.file(
-                                File(item.imagePath!),
-                                width: 48,
-                                height: 48,
-                                fit: BoxFit.cover,
-                              ),
+                              child: Image.file(File(item.imagePath!), width: 48, height: 48, fit: BoxFit.cover),
                             )
                           : const Icon(Icons.inventory_2),
                       title: Text('${item.name} (${item.code})'),
-                      subtitle: Text(
-                        'الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}',
-                      ),
+                      subtitle: Text('الكمية: ${item.qty} | السعر: ${formatMoney(item.priceNewSyp)}'),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          IconButton(
-                            icon: const Icon(Icons.add_circle_outline),
-                            onPressed: () =>
-                                _addOrRestockDialog(existing: item),
-                          ),
-                          FilledButton(
-                            onPressed: () => _sellDialog(item),
-                            child: const Text('بيع'),
-                          ),
+                          IconButton(icon: const Icon(Icons.add_circle_outline), onPressed: () => _addOrRestockDialog(existing: item)),
+                          FilledButton(onPressed: () => _sellDialog(item), child: const Text('بيع')),
                         ],
                       ),
                     ),
@@ -888,8 +773,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 }
-DART
-          grep -n "StreamSubscription" lib/main.dart
+'''
+          out = Path("lib/main.dart")
+          out.write_text(code, encoding="utf-8")
+          lines = code.splitlines()
+          print(f"Wrote clean lib/main.dart ({len(lines)} lines)")
+          assert "/*" not in code and "*/" not in code
+          PY
 
       - name: Configure AndroidManifest, Gradle, Firebase, and SDK for Team
         run: |
