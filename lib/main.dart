@@ -435,7 +435,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('المتوفر في ${currentWarehouse.name}:${item.qty}'),
+              Text('المتوفر في ${currentWarehouse.name}: ${item.qty}'),
               const SizedBox(height: 10),
               TextField(
                 controller: qtyCtrl,
@@ -572,4 +572,346 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ],
           bottom: const TabBar(
             isScrollable: true,
-            
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: Colors.amber,
+            tabs: [
+              Tab(text: 'المخزون والبيع'),
+              Tab(text: 'المبيعات'),
+              Tab(text: 'المخازن والفرع'),
+              Tab(text: 'حساب غوغل'),
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              color: Colors.amber.shade100,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: _editRateDialog,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'العملة: ${showInNewSyp ? "ل.س جديدة" : "دولار"} | \$1 = ${usdToNewSypRate.toStringAsFixed(1)} ($rateSource)',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            'آخر تحديث: ${_formatLastUpdate()}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey.shade800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text(
+                      showInNewSyp ? 'ل.س جديدة' : 'USD',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    selected: true,
+                    onSelected: (_) =>
+                        setState(() => showInNewSyp = !showInNewSyp),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: currentWarehouse.items.length,
+                    itemBuilder: (ctx, i) {
+                      final item = currentWarehouse.items[i];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  if (item.imagePath != null &&
+                                      File(item.imagePath!).existsSync())
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image.file(
+                                        File(item.imagePath!),
+                                        width: 52,
+                                        height: 52,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    )
+                                  else
+                                    const CircleAvatar(
+                                      child: Icon(Icons.inventory_2),
+                                    ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          item.name,
+                                          style: const TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                            'كود: ${item.code} • المتوفر: ${item.qty}'),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const Divider(),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'الإجمالي: ${formatMoney(item.totalNewSyp)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1B5E20),
+                                    ),
+                                  ),
+                                  Row(
+                                    children: [
+                                      OutlinedButton.icon(
+                                        onPressed: () =>
+                                            _addOrRestockDialog(existing: item),
+                                        icon: const Icon(Icons.add, size: 16),
+                                        label: const Text('زيادة'),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      FilledButton.icon(
+                                        onPressed: item.qty > 0
+                                            ? () => _sellDialog(item)
+                                            : null,
+                                        icon: const Icon(Icons.point_of_sale,
+                                            size: 16),
+                                        label: const Text('مبيع'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  ListView(
+                    padding: const EdgeInsets.all(12),
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Card(
+                              color: Colors.green.shade50,
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('مبيعات اليوم',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 6),
+                                    Text(formatMoney(dailySalesNewSyp),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF1B5E20))),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Card(
+                              color: Colors.blue.shade50,
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('مبيعات الأسبوع',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 6),
+                                    Text(formatMoney(weeklySalesNewSyp),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.blueGrey)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      ...sales
+                          .where((s) => s.warehouseId == currentWarehouse.id)
+                          .map(
+                            (s) => Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: ListTile(
+                                title: Text(
+                                    '${s.itemName} (الكمية: ${s.qtySold})'),
+                                subtitle: Text('كود: ${s.itemCode}'),
+                                trailing: Text(
+                                  formatMoney(s.totalNewSyp),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF1B5E20),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                  ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      TextField(
+                        initialValue: merchantName,
+                        decoration: const InputDecoration(
+                          labelText: 'الاسم / التاجر',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setState(() => merchantName = v),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        initialValue: branchName,
+                        decoration: const InputDecoration(
+                          labelText: 'الفرع',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setState(() => branchName = v),
+                      ),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: _addWarehouseDialog,
+                        icon: const Icon(Icons.add_business),
+                        label: const Text('إضافة مخزن / متجر جديد'),
+                      ),
+                      const SizedBox(height: 12),
+                      ...List.generate(warehouses.length, (i) {
+                        final w = warehouses[i];
+                        final selected = i == activeWarehouseIndex;
+                        return Card(
+                          color: selected ? Colors.green.shade50 : null,
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            leading: Icon(
+                              selected
+                                  ? Icons.radio_button_checked
+                                  : Icons.radio_button_unchecked,
+                              color: selected
+                                  ? const Color(0xFF1B5E20)
+                                  : Colors.grey,
+                            ),
+                            title: Text(w.name),
+                            subtitle: Text(
+                              'الفرع: ${w.branch} • أصناف: ${w.items.length}',
+                            ),
+                            onTap: () =>
+                                setState(() => activeWarehouseIndex = i),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                  ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.account_circle),
+                          title:
+                              Text(googleAccountEmail ?? 'لم يتم ربط حساب غوغل'),
+                          subtitle: Text(syncStatus),
+                          trailing: FilledButton(
+                            onPressed: () {
+                              setState(() {
+                                googleAccountEmail = googleAccountEmail == null
+                                    ? 'owner@gmail.com'
+                                    : null;
+                                syncStatus = googleAccountEmail == null
+                                    ? 'تم فصل الحساب'
+                                    : 'جاهز للمزامنة مع مشروع Firebase';
+                              });
+                            },
+                            child: Text(
+                              googleAccountEmail == null ? 'ربط غوغل' : 'فصل',
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SwitchListTile(
+                        title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
+                        subtitle: const Text(
+                          'تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الهواتف المرتبطة بالحساب',
+                        ),
+                        value: isMasterDevice,
+                        onChanged: (v) => setState(() => isMasterDevice = v),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.all(14),
+              color: Colors.white,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'قيمة المخزون الحالي',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  Text(
+                    formatMoney(subtotalNewSyp),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Color(0xFF1B5E20),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: () => _addOrRestockDialog(),
+          icon: const Icon(Icons.add),
+          label: const Text('إضافة صنف'),
+        ),
+      ),
+    );
+  }
+}
