@@ -116,12 +116,17 @@ jobs:
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
       - name: Build Release APK
-        run: flutter build apk --release --no-tree-shake-icons --verbose | tee build.log
-
-      - name: Verify APK output
         run: |
-          ls -la build/app/outputs/flutter-apk/ || true
-          find build -name "*.apk" -maxdepth 6 || true
+          set -euo pipefail
+          flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
+
+      - name: Collect APK outputs
+        run: |
+          set -euo pipefail
+          mkdir -p release_apks
+          find build -type f -name "*.apk" -print -exec cp -f {} release_apks/ \;
+          ls -lh release_apks/
+          test -n "$(ls -A release_apks/)"
 
       - name: Upload build log on failure
         if: failure()
@@ -131,8 +136,9 @@ jobs:
           path: build.log
 
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: syria-invoice-apk
-          path: build/app/outputs/flutter-apk/*.apk
+          path: release_apks/*.apk
           if-no-files-found: error
