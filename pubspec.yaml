@@ -1,5 +1,5 @@
-name: syria_invoice_app
-description: تطبيق طلبيات المشتريات والفواتير بالليرة السورية والدولار
+name: team_app
+description: تيم - تطبيق إدارة المخزون والمبيعات والفواتير بالليرة السورية الجديدة والدولار
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -11,8 +11,8 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  http: ^1.2.0
+  http: ^1.2.2
+  image_picker: ^1.1.2
 
 flutter:
   uses-material-design: true
-  
