@@ -107,16 +107,6 @@ jobs:
                   text = re.sub(r"isShrinkResources\s*=\s*true", "isShrinkResources = false", text)
                   text = re.sub(r"shrinkResources\s+true", "shrinkResources false", text)
                   gradle_path.write_text(text, encoding="utf-8")
-
-          settings_kts = Path("android/settings.gradle.kts")
-          if settings_kts.exists():
-              s_text = settings_kts.read_text(encoding="utf-8")
-              s_text = re.sub(
-                  r'(id\("org\.jetbrains\.kotlin\.android"\)\s+version\s+")[^"]+(")',
-                  r'\g<1>2.1.0\g<2>',
-                  s_text,
-              )
-              settings_kts.write_text(s_text, encoding="utf-8")
           PY
 
       - name: Get dependencies
@@ -130,10 +120,8 @@ jobs:
           flutter build apk --release --no-tree-shake-icons > build.log 2>&1
           CODE=$?
           if [ $CODE -ne 0 ]; then
-            echo "================ ROOT CAUSE ================"
-            awk '/FAILURE: Build failed with an exception\./{flag=1} flag{print} /BUILD FAILED in/{if(flag){exit}}' build.log | head -n 45 || true
-            echo "================ FIRST COMPILE ERRORS ================"
-            grep -nE "(^e: |error:|Execution failed for task|A problem occurred)" build.log | head -n 35 || true
+            echo "================ FULL BUILD LOG ================"
+            cat build.log
             exit $CODE
           fi
 
