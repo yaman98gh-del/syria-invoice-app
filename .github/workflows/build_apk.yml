@@ -39,7 +39,8 @@ jobs:
                   <application
                       android:label="تيم"
                       android:name="${applicationName}"
-                      android:icon="@mipmap/ic_launcher">
+                      android:icon="@mipmap/ic_launcher"
+                      android:usesCleartextTraffic="true">
                       <activity
                           android:name=".MainActivity"
                           android:exported="true"
@@ -81,32 +82,30 @@ jobs:
                       props += f"\n{item}"
               gradle_props.write_text(props.strip() + "\n", encoding="utf-8")
 
-          for gradle_path in [
-              Path("android/app/build.gradle"),
-              Path("android/app/build.gradle.kts"),
-          ]:
-              if gradle_path.exists():
-                  text = gradle_path.read_text(encoding="utf-8")
-                  text = re.sub(
-                      r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)",
-                      "compileSdk = 36",
-                      text,
-                  )
-                  text = re.sub(
-                      r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)",
-                      "targetSdk = 36",
-                      text,
-                  )
-                  text = re.sub(
-                      r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)",
-                      "minSdk = 23",
-                      text,
-                  )
-                  text = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", text)
-                  text = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", text)
-                  text = re.sub(r"isShrinkResources\s*=\s*true", "isShrinkResources = false", text)
-                  text = re.sub(r"shrinkResources\s+true", "shrinkResources false", text)
-                  gradle_path.write_text(text, encoding="utf-8")
+          build_kts = Path("android/app/build.gradle.kts")
+          build_groovy = Path("android/app/build.gradle")
+
+          if build_kts.exists():
+              text = build_kts.read_text(encoding="utf-8")
+              if "namespace =" not in text:
+                  text = re.sub(r"(android\s*\{)", r'\1\n    namespace = "com.team.app"', text, count=1)
+              text = re.sub(r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", text)
+              text = re.sub(r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", text)
+              text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk = 23", text)
+              text = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", text)
+              text = re.sub(r"isShrinkResources\s*=\s*true", "isShrinkResources = false", text)
+              build_kts.write_text(text, encoding="utf-8")
+
+          if build_groovy.exists():
+              text = build_groovy.read_text(encoding="utf-8")
+              if "namespace " not in text:
+                  text = re.sub(r"(android\s*\{)", r'\1\n    namespace "com.team.app"', text, count=1)
+              text = re.sub(r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", text)
+              text = re.sub(r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk 36", text)
+              text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk 23", text)
+              text = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", text)
+              text = re.sub(r"shrinkResources\s+true", "shrinkResources false", text)
+              build_groovy.write_text(text, encoding="utf-8")
           PY
 
       - name: Get dependencies
@@ -121,8 +120,8 @@ jobs:
           flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
           EXIT_CODE=${PIPESTATUS[0]}
           if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "=== FIRST FAILURE BLOCK ==="
-            grep -nE "(FAILURE:|What went wrong|Caused by:|Execution failed|e: |error:)" build.log | head -n 40 || true
+            echo "=== EXACT ERROR EXCERPT ==="
+            grep -n -C 4 -E "(> Task .* FAILED|FAILURE:|e: .*/|error: |Caused by:)" build.log | head -n 60 || true
             exit "$EXIT_CODE"
           fi
 
