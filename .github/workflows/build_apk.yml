@@ -116,14 +116,7 @@ jobs:
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
       - name: Build Release APK
-        run: |
-          flutter build apk --release --no-tree-shake-icons > build.log 2>&1
-          CODE=$?
-          if [ $CODE -ne 0 ]; then
-            echo "================ FULL BUILD LOG ================"
-            cat build.log
-            exit $CODE
-          fi
+        run: flutter build apk --release --no-tree-shake-icons --verbose | tee build.log
 
       - name: Upload build log on failure
         if: failure()
