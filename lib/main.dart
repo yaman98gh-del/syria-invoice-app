@@ -104,8 +104,10 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
 
   double get subtotalUsd =>
       items.fold(0.0, (sum, item) => sum + item.totalUsd);
-  double get netTotalUsd => (subtotalUsd - discountUsd).clamp(0.0, double.infinity);
-  double get remainingUsd => (netTotalUsd - paidUsd).clamp(0.0, double.infinity);
+  double get netTotalUsd =>
+      (subtotalUsd - discountUsd).clamp(0.0, double.infinity);
+  double get remainingUsd =>
+      (netTotalUsd - paidUsd).clamp(0.0, double.infinity);
 
   String formatSyp(double usdAmount) {
     final multiplier = isNewSyp ? exchangeRate : exchangeRate * 100;
@@ -201,7 +203,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(
-                        labelText: 'السعر ($)', border: OutlineInputBorder()),
+                        labelText: r'السعر ($)', border: OutlineInputBorder()),
                   ),
                 ),
               ],
@@ -382,7 +384,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
                           decoration: const InputDecoration(
-                            labelText: 'قيمة الخصم بالدولار ($)',
+                            labelText: r'قيمة الخصم بالدولار ($)',
                             border: OutlineInputBorder(),
                           ),
                           onChanged: (v) => setState(
@@ -393,7 +395,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
                           decoration: const InputDecoration(
-                            labelText: 'المبلغ المدفوع بالدولار ($)',
+                            labelText: r'المبلغ المدفوع بالدولار ($)',
                             border: OutlineInputBorder(),
                           ),
                           onChanged: (v) =>
