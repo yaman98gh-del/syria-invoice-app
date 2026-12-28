@@ -70,10 +70,10 @@ jobs:
           ]:
               if gradle_path.exists():
                   text = gradle_path.read_text(encoding="utf-8")
-                  text = text.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
-                  text = text.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 35")
-                  text = text.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
-                  text = text.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 35")
+                  text = text.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 36")
+                  text = text.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36")
+                  text = text.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 36")
+                  text = text.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 36")
                   gradle_path.write_text(text, encoding="utf-8")
           PY
 
@@ -84,7 +84,7 @@ jobs:
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
       - name: Build Release APK
-        run: flutter build apk --release
+        run: flutter build apk --release --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
