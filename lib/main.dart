@@ -1,4 +1,4 @@
-import 'dart:async' as dart_async;
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -142,12 +142,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
   bool isLoadingRate = false;
-  dart_async.Timer? _rateTimer;
+  Timer? _rateTimer;
 
   User? _currentUser;
   String? _teamId;
-  dart_async.StreamSubscription<DocumentSnapshot>>? _teamSub;
-  dart_async.StreamSubscription<User?>? _authSub;
+  Object? _teamSub;
+  Object? _authSub;
 
   late final TextEditingController _branchCtrl;
   String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
@@ -180,6 +180,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
 
+  void _cancelSub(Object? sub) {
+    if (sub == null) return;
+    try {
+      (sub as dynamic).cancel();
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
@@ -194,7 +201,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         if (user != null) {
           _loadUserTeamAndSubscribe(user);
         } else {
-          _teamSub?.cancel();
+          _cancelSub(_teamSub);
+          _teamSub = null;
           setState(() {
             _teamId = null;
             syncStatus = 'غير مسجّل — اضغط لربط حساب Google';
@@ -204,7 +212,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
 
     _fetchExchangeRateFromSpTodayOnly();
-    _rateTimer = dart_async.Timer.periodic(
+    _rateTimer = Timer.periodic(
       const Duration(minutes: 5),
       (_) => _fetchExchangeRateFromSpTodayOnly(),
     );
@@ -212,8 +220,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   @override
   void dispose() {
-    _authSub?.cancel();
-    _teamSub?.cancel();
+    _cancelSub(_authSub);
+    _cancelSub(_teamSub);
     _rateTimer?.cancel();
     _branchCtrl.dispose();
     super.dispose();
@@ -274,7 +282,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _subscribeToTeam(String teamId) {
-    _teamSub?.cancel();
+    _cancelSub(_teamSub);
     setState(() {
       _teamId = teamId;
       syncStatus = 'متصل بفريق: $teamId';
