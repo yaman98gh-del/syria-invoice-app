@@ -29,8 +29,11 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
+      - name: Analyze Dart code
+        run: flutter analyze --no-fatal-infos
+
       - name: Build Debug APK
-        run: flutter build apk --debug --no-tree-shake-icons
+        run: flutter build apk --debug --no-tree-shake-icons --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
