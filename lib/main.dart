@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'dart:async' as dart_async;
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -142,12 +142,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
   bool isLoadingRate = false;
-  Timer? _rateTimer;
+  dart_async.Timer? _rateTimer;
 
   User? _currentUser;
   String? _teamId;
-  StreamSubscription<DocumentSnapshot>>? _teamSub;
-  StreamSubscription<User?>? _authSub;
+  dart_async.StreamSubscription<DocumentSnapshot>>? _teamSub;
+  dart_async.StreamSubscription<User?>? _authSub;
 
   late final TextEditingController _branchCtrl;
   String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
@@ -204,7 +204,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
 
     _fetchExchangeRateFromSpTodayOnly();
-    _rateTimer = Timer.periodic(
+    _rateTimer = dart_async.Timer.periodic(
       const Duration(minutes: 5),
       (_) => _fetchExchangeRateFromSpTodayOnly(),
     );
@@ -298,8 +298,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           name: (wMap['name'] ?? 'مخزن').toString(),
           branch: (wMap['branch'] ?? '').toString(),
           items: rawItems
-              .map((i) =>
-                  ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
+              .map((i) => ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
               .toList(),
         );
       }).toList();
@@ -539,8 +538,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             children: [
               Text(
                 isRestock ? 'زيادة مخزون: ${existing.name}' : 'إضافة صنف جديد',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
