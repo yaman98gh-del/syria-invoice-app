@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -103,8 +102,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   bool isLoadingRate = false;
   Timer? _rateTimer;
 
-  String merchantName = 'الفرع الرئيسي';
-  String branchName = 'دمشق - المركز';
+  late final TextEditingController _merchantCtrl;
+  late final TextEditingController _branchCtrl;
+
   String? googleAccountEmail;
   bool isMasterDevice = true;
   String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
@@ -133,6 +133,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _merchantCtrl = TextEditingController(text: 'الفرع الرئيسي');
+    _branchCtrl = TextEditingController(text: 'دمشق - المركز');
     _fetchExchangeRateFromSpTodayOnly();
     _rateTimer = Timer.periodic(
       const Duration(minutes: 5),
@@ -143,6 +145,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   @override
   void dispose() {
     _rateTimer?.cancel();
+    _merchantCtrl.dispose();
+    _branchCtrl.dispose();
     super.dispose();
   }
 
@@ -236,7 +240,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   void _addWarehouseDialog() {
     final nameCtrl = TextEditingController();
-    final branchCtrl = TextEditingController(text: branchName);
+    final branchCtrl = TextEditingController(text: _branchCtrl.text);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -275,7 +279,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     id: 'w_${DateTime.now().millisecondsSinceEpoch}',
                     name: nameCtrl.text.trim(),
                     branch: branchCtrl.text.trim().isEmpty
-                        ? branchName
+                        ? _branchCtrl.text
                         : branchCtrl.text.trim(),
                     items: [],
                   ),
@@ -794,21 +798,19 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     padding: const EdgeInsets.all(16),
                     children: [
                       TextField(
-                        initialValue: merchantName,
+                        controller: _merchantCtrl,
                         decoration: const InputDecoration(
                           labelText: 'الاسم / التاجر',
                           border: OutlineInputBorder(),
                         ),
-                        onChanged: (v) => setState(() => merchantName = v),
                       ),
                       const SizedBox(height: 10),
                       TextField(
-                        initialValue: branchName,
+                        controller: _branchCtrl,
                         decoration: const InputDecoration(
                           labelText: 'الفرع',
                           border: OutlineInputBorder(),
                         ),
-                        onChanged: (v) => setState(() => branchName = v),
                       ),
                       const SizedBox(height: 14),
                       FilledButton.icon(
