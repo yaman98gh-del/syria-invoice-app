@@ -39,9 +39,15 @@ jobs:
           from pathlib import Path
 
           data = json.loads(Path("android/app/google-services.json").read_text(encoding="utf-8"))
+          clients = data.get("client", [])
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in clients
+          ]
           project_id = data.get("project_info", {}).get("project_id", "")
           assert project_id, "Missing project_id in google-services.json"
-          print(f"Verified google-services.json for project: {project_id}")
+          assert "com.team.app" in pkgs, f"Expected com.team.app in google-services.json, found: {pkgs}"
+          print(f"Verified google-services.json for project: {project_id} ({pkgs})")
           PY
 
       - name: Configure AndroidManifest, Gradle, Firebase, and SDK for Team
@@ -136,8 +142,10 @@ jobs:
                       'id("dev.flutter.flutter-gradle-plugin")\n    id("com.google.gms.google-services")',
                       1,
                   )
+              text = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "com.team.app"', text)
               if "namespace =" not in text:
                   text = re.sub(r"(android\s*\{)", r'\1\n    namespace = "com.team.app"', text, count=1)
+              text = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.team.app"', text)
               text = re.sub(r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", text)
               text = re.sub(r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk = 36", text)
               text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk = 23", text)
@@ -155,8 +163,10 @@ jobs:
                       "apply plugin: 'dev.flutter.flutter-gradle-plugin'\napply plugin: 'com.google.gms.google-services'",
                       1,
                   )
+              text = re.sub(r"namespace\s+['\"][^'\"]+['\"]", 'namespace "com.team.app"', text)
               if "namespace " not in text:
                   text = re.sub(r"(android\s*\{)", r'\1\n    namespace "com.team.app"', text, count=1)
+              text = re.sub(r"applicationId\s+['\"][^'\"]+['\"]", 'applicationId "com.team.app"', text)
               text = re.sub(r"\bcompileSdk\s*(?:=|Version)?\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", text)
               text = re.sub(r"\btargetSdk\s*(?:=|Version)?\s*(?:flutter\.targetSdkVersion|\d+)", "targetSdk 36", text)
               text = re.sub(r"\bminSdk\s*(?:=|Version)?\s*(?:flutter\.minSdkVersion|\d+)", "minSdk 23", text)
