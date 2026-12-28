@@ -48,6 +48,24 @@ class InvoiceItem {
   double get totalUsd => qty * priceUsd;
 }
 
+class SaleRecord {
+  final String itemCode;
+  final String itemName;
+  final int qtySold;
+  final double unitPriceUsd;
+  final DateTime timestamp;
+
+  SaleRecord({
+    required this.itemCode,
+    required this.itemName,
+    required this.qtySold,
+    required this.unitPriceUsd,
+    required this.timestamp,
+  });
+
+  double get totalUsd => qtySold * unitPriceUsd;
+}
+
 class PurchaseOrderScreen extends StatefulWidget {
   const PurchaseOrderScreen({super.key});
 
@@ -56,20 +74,22 @@ class PurchaseOrderScreen extends StatefulWidget {
 }
 
 class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
-  double exchangeRate = 142.0; // سعر الصرف الافتراضي (ل.س جديدة لكل 1$)
-  bool isNewSyp = true; // التبديل بين الليرة الجديدة والقديمة
+  double exchangeRate = 121.3; // سعر الصرف الافتراضي (ل.س جديدة لكل 1$)
+  bool isNewSyp = true; // الليرة السورية الجديدة هي الأساسية
   bool isLoadingRate = false;
   double discountUsd = 0.0;
   double paidUsd = 0.0;
 
   final List<InvoiceItem> items = [
     InvoiceItem(
-      code: '23264',
-      name: 'نظام إدارة شؤون الموظفين والرواتب',
-      qty: 1,
-      priceUsd: 175.0,
+      code: '23266',
+      name: 'وصلات',
+      qty: 50,
+      priceUsd: 5.0,
     ),
   ];
+
+  final List<SaleRecord> sales = [];
 
   @override
   void initState() {
@@ -77,7 +97,6 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
     _fetchLiveOfficialRate();
   }
 
-  // جلب تحديث مباشر لسعر الصرف الرسمي من الإنترنت مع إمكانية التعديل اليدوي للسوق
   Future<void> _fetchLiveOfficialRate() async {
     setState(() => isLoadingRate = true);
     try {
@@ -89,14 +108,13 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
         final sypRate = data['rates']?['SYP'];
         if (sypRate != null) {
           setState(() {
-            // تحويل السعر الرسمي ليتوافق مع الليرة الجديدة (قسمة 100)
-            double parsed = (sypRate as num).toDouble();
+            final parsed = (sypRate as num).toDouble();
             exchangeRate = parsed > 1000 ? parsed / 100 : parsed;
           });
         }
       }
     } catch (_) {
-      // في حال عدم توفر إنترنت يبقى السعر الحالي فعالاً
+      // الإبقاء على السعر الحالي عند غياب الاتصال
     } finally {
       if (mounted) setState(() => isLoadingRate = false);
     }
@@ -109,10 +127,31 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
   double get remainingUsd =>
       (netTotalUsd - paidUsd).clamp(0.0, double.infinity);
 
-  String formatSyp(double usdAmount) {
+  double usdToSyp(double usdAmount) {
     final multiplier = isNewSyp ? exchangeRate : exchangeRate * 100;
-    final val = usdAmount * multiplier;
+    return usdAmount * multiplier;
+  }
+
+  String formatSyp(double usdAmount) {
+    final val = usdToSyp(usdAmount);
     return '${val.toStringAsFixed(isNewSyp ? 1 : 0)} ${isNewSyp ? "ل.س جديدة" : "ل.س قديمة"}';
+  }
+
+  bool _isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  double get dailySalesUsd {
+    final now = DateTime.now();
+    return sales
+        .where((s) => _isSameDay(s.timestamp, now))
+        .fold(0.0, (sum, s) => sum + s.totalUsd);
+  }
+
+  double get weeklySalesUsd {
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    return sales
+        .where((s) => s.timestamp.isAfter(cutoff))
+        .fold(0.0, (sum, s) => sum + s.totalUsd);
   }
 
   void _editExchangeRateDialog() {
@@ -125,7 +164,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
           controller: controller,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(
-            labelText: 'سعر 1 دولار بالليرة الجديدة (مثلاً 142)',
+            labelText: 'سعر 1 دولار بالليرة الجديدة (مثلاً 121.3)',
             border: OutlineInputBorder(),
           ),
         ),
@@ -149,10 +188,69 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
     );
   }
 
-  void _addItemDialog() {
-    final codeCtrl = TextEditingController(text: '${23265 + items.length}');
-    final nameCtrl = TextEditingController();
+  void _sellItemDialog(int index) {
+    final item = items[index];
     final qtyCtrl = TextEditingController(text: '1');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('بيع: ${item.name}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('المتوفر حالياً: ${item.qty}'),
+            const SizedBox(height: 10),
+            TextField(
+              controller: qtyCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'الكمية المباعة (تخصم من المخزون)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final sold = int.tryParse(qtyCtrl.text) ?? 0;
+              if (sold <= 0 || sold > item.qty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('الكمية غير صالحة أو أكبر من المتوفر')),
+                );
+                return;
+              }
+              setState(() {
+                item.qty -= sold;
+                sales.insert(
+                  0,
+                  SaleRecord(
+                    itemCode: item.code,
+                    itemName: item.name,
+                    qtySold: sold,
+                    unitPriceUsd: item.priceUsd,
+                    timestamp: DateTime.now(),
+                  ),
+                );
+              });
+              Navigator.pop(ctx);
+            },
+            child: const Text('تأكيد البيع'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _addItemDialog() {
+    final codeCtrl = TextEditingController(text: '${23266 + items.length}');
+    final nameCtrl = TextEditingController();
+    final qtyCtrl = TextEditingController(text: '50');
     final priceCtrl = TextEditingController();
 
     showModalBottomSheet(
@@ -175,7 +273,8 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
             TextField(
               controller: nameCtrl,
               decoration: const InputDecoration(
-                  labelText: 'اسم الصنف', border: OutlineInputBorder()),
+                  labelText: 'اسم الصنف (مثلاً وصلات)',
+                  border: OutlineInputBorder()),
             ),
             const SizedBox(height: 10),
             Row(
@@ -213,7 +312,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
               onPressed: () {
                 final price = double.tryParse(priceCtrl.text) ?? 0;
                 final qty = int.tryParse(qtyCtrl.text) ?? 1;
-                if (nameCtrl.text.isNotEmpty && price > 0) {
+                if (nameCtrl.text.isNotEmpty && price > 0 && qty > 0) {
                   setState(() {
                     items.add(InvoiceItem(
                       code: codeCtrl.text,
@@ -237,7 +336,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('طلبية مشتريات #1'),
@@ -262,11 +361,13 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
             ),
           ],
           bottom: const TabBar(
+            isScrollable: true,
             labelColor: Colors.white,
             unselectedLabelColor: Colors.white70,
             indicatorColor: Colors.amber,
             tabs: [
               Tab(text: 'الفاتورة والأصناف'),
+              Tab(text: 'المبيعات'),
               Tab(text: 'المدفوعات'),
               Tab(text: 'بيانات الفرع'),
             ],
@@ -274,26 +375,29 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
         ),
         body: Column(
           children: [
-            // شريط سعر الصرف الحي
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               color: Colors.amber.shade100,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  InkWell(
-                    onTap: _editExchangeRateDialog,
-                    child: Row(
-                      children: [
-                        const Icon(Icons.trending_up,
-                            size: 18, color: Colors.black87),
-                        const SizedBox(width: 6),
-                        Text(
-                          '1\$ = ${exchangeRate.toStringAsFixed(1)} ل.س جديدة (اضغط للتعديل)',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 13),
-                        ),
-                      ],
+                  Expanded(
+                    child: InkWell(
+                      onTap: _editExchangeRateDialog,
+                      child: Row(
+                        children: [
+                          const Icon(Icons.trending_up,
+                              size: 18, color: Colors.black87),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'العملة الأساسية: ل.س | 1\$ = ${exchangeRate.toStringAsFixed(1)} ل.س جديدة',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 12.5),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   ChoiceChip(
@@ -308,7 +412,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
             Expanded(
               child: TabBarView(
                 children: [
-                  // التبويب 1: قائمة الأصناف
+                  // 1. الأصناف والمخزون + زر مبيع
                   ListView.builder(
                     padding: const EdgeInsets.all(12),
                     itemCount: items.length,
@@ -329,11 +433,23 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                                     label: Text('كود: ${item.code}'),
                                     visualDensity: VisualDensity.compact,
                                   ),
-                                  IconButton(
-                                    icon: const Icon(Icons.delete_outline,
-                                        color: Colors.red),
-                                    onPressed: () =>
-                                        setState(() => items.removeAt(i)),
+                                  Row(
+                                    children: [
+                                      FilledButton.tonalIcon(
+                                        onPressed: item.qty > 0
+                                            ? () => _sellItemDialog(i)
+                                            : null,
+                                        icon: const Icon(Icons.point_of_sale,
+                                            size: 18),
+                                        label: const Text('مبيع'),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.delete_outline,
+                                            color: Colors.red),
+                                        onPressed: () =>
+                                            setState(() => items.removeAt(i)),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
@@ -346,21 +462,20 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text('الكمية: ${item.qty}'),
-                                  Text(
-                                      'الإفرادي: ${item.priceUsd.toStringAsFixed(2)}\$'),
+                                  Text('المتوفر: ${item.qty}'),
+                                  Text(formatSyp(item.priceUsd)),
                                   Column(
                                     crossAxisAlignment: CrossAxisAlignment.end,
                                     children: [
                                       Text(
-                                        '${item.totalUsd.toStringAsFixed(2)} \$',
+                                        formatSyp(item.totalUsd),
                                         style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                             color: Color(0xFF1B5E20),
                                             fontSize: 15),
                                       ),
                                       Text(
-                                        formatSyp(item.totalUsd),
+                                        '${item.totalUsd.toStringAsFixed(2)} \$',
                                         style: TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey.shade700),
@@ -375,7 +490,101 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                       );
                     },
                   ),
-                  // التبويب 2: المدفوعات والخصم
+                  // 2. قائمة المبيعات اليومية والأسبوعية
+                  ListView(
+                    padding: const EdgeInsets.all(12),
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Card(
+                              color: Colors.green.shade50,
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('مبيعات اليوم',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 6),
+                                    Text(formatSyp(dailySalesUsd),
+                                        style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF1B5E20))),
+                                    Text(
+                                        '${dailySalesUsd.toStringAsFixed(2)} \$',
+                                        style: const TextStyle(fontSize: 12)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Card(
+                              color: Colors.blue.shade50,
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('مبيعات الأسبوع',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 6),
+                                    Text(formatSyp(weeklySalesUsd),
+                                        style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.blueGrey)),
+                                    Text(
+                                        '${weeklySalesUsd.toStringAsFixed(2)} \$',
+                                        style: const TextStyle(fontSize: 12)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      if (sales.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(
+                            child: Text('لا توجد مبيعات مسجلة بعد. اضغط «مبيع» على أي صنف.'),
+                          ),
+                        )
+                      else
+                        ...sales.map((s) {
+                          final dt = s.timestamp;
+                          final dateStr =
+                              '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            child: ListTile(
+                              title: Text('${s.itemName} (الكمية: ${s.qtySold})'),
+                              subtitle: Text('كود: ${s.itemCode} • $dateStr'),
+                              trailing: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(formatSyp(s.totalUsd),
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFF1B5E20))),
+                                  Text('${s.totalUsd.toStringAsFixed(2)} \$',
+                                      style: const TextStyle(fontSize: 11)),
+                                ],
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
+                  // 3. المدفوعات والخصم
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(
@@ -404,7 +613,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                       ],
                     ),
                   ),
-                  // التبويب 3: بيانات المستند
+                  // 4. بيانات الفرع
                   ListView(
                     padding: const EdgeInsets.all(16),
                     children: const [
@@ -428,7 +637,7 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
                 ],
               ),
             ),
-            // الملخص المالي السفلي بالعملتين
+            // الملخص المالي السفلي بالليرة السورية أولاً
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -473,18 +682,18 @@ class _PurchaseOrderScreenState extends State<PurchaseOrderScreen> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              '${usd.toStringAsFixed(2)} \$',
+              formatSyp(usd),
               style: TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 16,
                   color: color ?? const Color(0xFF1B5E20)),
             ),
             Text(
-              formatSyp(usd),
+              '${usd.toStringAsFixed(2)} \$',
               style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: color ?? Colors.black87),
+                  color: Colors.grey.shade700),
             ),
           ],
         ),
