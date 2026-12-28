@@ -16,6 +16,20 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Generate Keystore One-Time
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -v -keystore team-release.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Team App, OU=Mobile, O=Team, L=Damascus, S=Damascus, C=SY"
+          echo "=== COPY THESE TO FIREBASE ==="
+          keytool -list -v -keystore team-release.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
+          base64 -w 0 team-release.keystore > keystore.b64
+
+      - name: Upload Keystore Base64
+        uses: actions/upload-artifact@v4
+        with:
+          name: keystore-secret
+          path: keystore.b64
+
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
