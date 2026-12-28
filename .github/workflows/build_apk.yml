@@ -21,9 +21,8 @@ jobs:
           channel: 'stable'
           flutter-version: '3.35.7'
 
-      - name: Recreate clean Android project
+      - name: Recreate clean Android project (com.team.app)
         run: |
-          set -euo pipefail
           rm -rf android
           flutter create . --platforms=android --org com.team --project-name app
           test -f android/app/src/main/kotlin/com/team/app/MainActivity.kt
@@ -34,47 +33,45 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GOOGLE_SERVICES_JSON"
-          mkdir -p android/app
           printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          python3 - << 'PY'
+          import json
+          data = json.load(open("android/app/google-services.json", encoding="utf-8"))
+          pkgs = [c["client_info"]["android_client_info"]["package_name"] for c in data["client"]]
+          assert "com.team.app" in pkgs, f"com.team.app not found: {pkgs}"
+          PY
 
-      - name: Restore fixed signing key
+      - name: Restore fixed signing key (needed for Google Sign-In)
         env:
           KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          set -euo pipefail
-          mkdir -p ~/.android
-          if [ -n "$KEYSTORE" ]; then
-            printf '%s' "$KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::DEBUG_KEYSTORE_BASE64 is missing; Google Sign-In will fail"
+          else
+            mkdir -p ~/.android
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
           fi
 
-      - name: Configure manifest and gradle
+      - name: Configure Manifest and Gradle
         run: |
-          set -euo pipefail
           python3 - << 'PY'
           from pathlib import Path
 
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          m = manifest.read_text(encoding="utf-8")
-          m = m.replace('android:label="app"', 'android:label="تيم"', 1)
-          if "android.permission.INTERNET" not in m:
-              m = m.replace("<application", '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
-          if "android.permission.CAMERA" not in m:
-              m = m.replace("<application", '<uses-permission android:name="android.permission.CAMERA"/>\n    <application', 1)
-          manifest.write_text(m, encoding="utf-8")
+          def patch(path, old, new):
+              p = Path(path)
+              text = p.read_text(encoding="utf-8")
+              assert old in text, f"{old!r} not found in {path}"
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
 
-          settings = Path("android/settings.gradle.kts")
-          s = settings.read_text(encoding="utf-8")
-          plugin = 'id("com.google.gms.google-services") version "4.4.2" apply false'
-          if plugin not in s and "plugins {" in s:
-              s = s.replace("plugins {", f"plugins {{\n    {plugin}", 1)
-              settings.write_text(s, encoding="utf-8")
+          manifest = "android/app/src/main/AndroidManifest.xml"
+          patch(manifest, 'android:label="app"', 'android:label="تيم"')
+          patch(manifest, "<application",
+                '<uses-permission android:name="android.permission.INTERNET"/>\n    <application')
 
-          gradle = Path("android/app/build.gradle.kts")
-          g = gradle.read_text(encoding="utf-8")
-          apply_line = 'id("com.google.gms.google-services")'
-          if apply_line not in g:
-              g = g.replace('id("dev.flutter.flutter-gradle-plugin")', f'id("dev.flutter.flutter-gradle-plugin")\n    {apply_line}', 1)
-              gradle.write_text(g, encoding="utf-8")
+          patch("android/settings.gradle.kts", "plugins {",
+                'plugins {\n    id("com.google.gms.google-services") version "4.4.2" apply false')
+          patch("android/app/build.gradle.kts", 'id("dev.flutter.flutter-gradle-plugin")',
+                'id("dev.flutter.flutter-gradle-plugin")\n    id("com.google.gms.google-services")')
           PY
 
       - name: Get dependencies
