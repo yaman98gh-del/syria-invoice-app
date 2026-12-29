@@ -61,9 +61,10 @@ jobs:
             printf '%s' "$KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
             cp ~/.android/debug.keystore android/app/release.keystore
             echo "Fixed keystore restored."
-            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E "SHA1:|SHA256:" || true
+            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
           else
-            echo "::warning::DEBUG_KEYSTORE_BASE64 is missing; Google Sign-In may fail with code 10"
+            echo "::error::DEBUG_KEYSTORE_BASE64 is missing; cannot sign release APK for Google Sign-In"
+            exit 1
           fi
 
       - name: Configure Manifest and Gradle
@@ -110,7 +111,7 @@ jobs:
               )
 
           release_keystore = Path("android/app/release.keystore")
-          if release_keystore.exists() and "signingConfigs {" in g_text and 'create("release")' not in g_text:
+          if release_keystore.exists():
               signing_block = (
                   'signingConfigs {\n'
                   '        create("release") {\n'
@@ -121,14 +122,31 @@ jobs:
                   '        }\n'
                   '    }'
               )
-              g_text = g_text.replace("signingConfigs {", signing_block, 1)
-              g_text = g_text.replace(
-                  "buildTypes {\n        release {",
-                  'buildTypes {\n        release {\n            signingConfig = signingConfigs.getByName("release")',
-                  1,
-              )
+              if "signingConfigs {" in g_text and 'create("release")' not in g_text:
+                  g_text = g_text.replace("signingConfigs {", signing_block, 1)
+              elif "signingConfigs {" not in g_text:
+                  g_text = g_text.replace(
+                      "buildTypes {",
+                      f"{signing_block}\n\n    buildTypes {{",
+                      1,
+                  )
+
+              if "signingConfig = signingConfigs.getByName(\"release\")" not in g_text:
+                  if "buildTypes {\n        release {" in g_text:
+                      g_text = g_text.replace(
+                          "buildTypes {\n        release {",
+                          'buildTypes {\n        release {\n            signingConfig = signingConfigs.getByName("release")',
+                          1,
+                      )
+                  elif "release {" in g_text:
+                      g_text = g_text.replace(
+                          "release {",
+                          'release {\n            signingConfig = signingConfigs.getByName("release")',
+                          1,
+                      )
           gradle_app.write_text(g_text, encoding="utf-8")
           PY
+          grep -n -C 5 "signingConfig" android/app/build.gradle.kts || true
 
       - name: Get dependencies
         run: flutter pub get
@@ -154,9 +172,18 @@ jobs:
           set -euo pipefail
           APK="build/app/outputs/flutter-apk/app-release.apk"
           test -f "$APK"
-          if command -v apksigner >/dev/null 2>&1; then
-            apksigner verify --print-certs "$APK" | grep -iE "SHA-1|SHA-256" || true
-          fi
+          TMP_DIR="$(mktemp -d)"
+          unzip -q "$APK" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" -d "$TMP_DIR" || true
+          CERT_FILE="$(find "$TMP_DIR/META-INF" -maxdepth 1 -type f \( -name "*.RSA" -o -name "*.DSA" -o -name "*.EC" \) | head -n 1)"
+          test -n "$CERT_FILE"
+          APK_SHA1="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA1: ' '/SHA1:/{print $2}' | tr -d '[:space:]')"
+          APK_SHA256="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]')"
+          echo "APK SHA1:   $APK_SHA1"
+          echo "APK SHA256: $APK_SHA256"
+          EXPECTED_SHA1="A9:F0:85:C8:F3:8A:82:F8:75:80:05:C7:57:29:51:FF:93:D5:0A:A7"
+          EXPECTED_SHA256="26:7E:06:D9:C6:EE:1D:21:4C:57:C3:C0:AA:15:CF:7D:B4:6E:31:F6:43:BE:ED:59:5B:5A:9B:5B:2D:E7:1B:1C"
+          test "$APK_SHA1" = "$EXPECTED_SHA1"
+          test "$APK_SHA256" = "$EXPECTED_SHA256"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
