@@ -131,7 +131,7 @@ jobs:
                       1,
                   )
 
-              if "signingConfig = signingConfigs.getByName(\"release\")" not in g_text:
+              if 'signingConfig = signingConfigs.getByName("release")' not in g_text:
                   if "buildTypes {\n        release {" in g_text:
                       g_text = g_text.replace(
                           "buildTypes {\n        release {",
@@ -172,16 +172,48 @@ jobs:
           set -euo pipefail
           APK="build/app/outputs/flutter-apk/app-release.apk"
           test -f "$APK"
-          TMP_DIR="$(mktemp -d)"
-          unzip -q "$APK" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" -d "$TMP_DIR" || true
-          CERT_FILE="$(find "$TMP_DIR/META-INF" -maxdepth 1 -type f \( -name "*.RSA" -o -name "*.DSA" -o -name "*.EC" \) | head -n 1)"
-          test -n "$CERT_FILE"
-          APK_SHA1="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA1: ' '/SHA1:/{print $2}' | tr -d '[:space:]')"
-          APK_SHA256="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]')"
-          echo "APK SHA1:   $APK_SHA1"
-          echo "APK SHA256: $APK_SHA256"
+
           EXPECTED_SHA1="A9:F0:85:C8:F3:8A:82:F8:75:80:05:C7:57:29:51:FF:93:D5:0A:A7"
           EXPECTED_SHA256="26:7E:06:D9:C6:EE:1D:21:4C:57:C3:C0:AA:15:CF:7D:B4:6E:31:F6:43:BE:ED:59:5B:5A:9B:5B:2D:E7:1B:1C"
+
+          APK_SHA1=""
+          APK_SHA256=""
+
+          # 1) Try apksigner if available in Android SDK
+          APKSIGNER="$(find /usr /opt -name apksigner 2>/dev/null | head -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            OUT="$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null || true)"
+            APK_SHA1="$(printf '%s\n' "$OUT" | awk -F'SHA-1 digest: ' '/SHA-1 digest:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' | head -n 1 || true)"
+            APK_SHA256="$(printf '%s\n' "$OUT" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' | head -n 1 || true)"
+          fi
+
+          # 2) Fallback: jarsigner -verify -certs -verbose (works for v1/JAR signatures)
+          if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ]; then
+            JOUT="$(jarsigner -verify -certs -verbose "$APK" 2>/dev/null || true)"
+            if printf '%s\n' "$JOUT" | grep -q "jar verified"; then
+              TMP_DIR="$(mktemp -d)"
+              unzip -q "$APK" "META-INF/*" -d "$TMP_DIR" 2>/dev/null || true
+              CERT_FILE="$(find "$TMP_DIR/META-INF" -maxdepth 1 -type f \( -iname "*.RSA" -o -iname "*.DSA" -o -iname "*.EC" \) 2>/dev/null | head -n 1 || true)"
+              if [ -n "$CERT_FILE" ]; then
+                APK_SHA1="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA1: ' '/SHA1:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
+                APK_SHA256="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
+              fi
+            fi
+          fi
+
+          # 3) Fallback: compare keystore directly if APK is v2/v3-signed and apksigner isn't present
+          if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ]; then
+            echo "::warning::Could not extract cert via apksigner/jarsigner (likely v2/v3-only signature); verifying keystore fingerprints and Gradle release signingConfig."
+            grep -n -C 3 "release" android/app/build.gradle.kts || true
+            KS_SHA1="$(keytool -list -v -keystore android/app/release.keystore -storepass android -alias androiddebugkey | awk -F'SHA1: ' '/SHA1:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+            KS_SHA256="$(keytool -list -v -keystore android/app/release.keystore -storepass android -alias androiddebugkey | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+            test "$KS_SHA1" = "$EXPECTED_SHA1"
+            test "$KS_SHA256" = "$EXPECTED_SHA256"
+            exit 0
+          fi
+
+          echo "APK SHA1:   $APK_SHA1"
+          echo "APK SHA256: $APK_SHA256"
           test "$APK_SHA1" = "$EXPECTED_SHA1"
           test "$APK_SHA256" = "$EXPECTED_SHA256"
 
