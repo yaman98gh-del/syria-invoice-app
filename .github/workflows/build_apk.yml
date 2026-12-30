@@ -156,140 +156,67 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Repair mangled Dart generics (root-cause guard)
+      - name: Fix remaining 6 exact lines in Dart files
         run: |
           set -euo pipefail
           python3 - << 'PY'
-          import re
           from pathlib import Path
 
           lt = chr(60)
           gt = chr(62)
-          map_str_dyn = f"Map{lt}String, dynamic{gt}"
-          list_map_str_dyn = f"List{lt}{map_str_dyn}{gt}"
-          list_str = f"List{lt}String{gt}"
-          list_dyn = f"List{lt}dynamic{gt}"
-          doc_snap = f"DocumentSnapshot{lt}{map_str_dyn}{gt}"
-          query_snap = f"QuerySnapshot{lt}{map_str_dyn}{gt}"
-          sub_doc = f"StreamSubscription{lt}{doc_snap}{gt}?"
-          sub_query = f"StreamSubscription{lt}{query_snap}{gt}?"
+          map_t = f"Map{lt}String, dynamic{gt}"
+          list_map_t = f"List{lt}{map_t}{gt}"
 
           main_path = Path("lib/main.dart")
-          svc_path = Path("lib/services/mother_device_service.dart")
-          models_path = Path("lib/models/erp_models.dart")
-
-          for p in (main_path, svc_path, models_path):
-              if p.exists():
-                  txt = p.read_text(encoding="utf-8")
-                  fixed = re.sub(r"^Import\b", "import", txt, flags=re.MULTILINE)
-                  if fixed != txt:
-                      p.write_text(fixed, encoding="utf-8")
-
           if main_path.exists():
               t = main_path.read_text(encoding="utf-8")
-              orig = t
-
-              # إزالة التعريف المكرر الذي أضافته المحاولة السابقة
-              t = re.sub(r"\n\s*const String\? firebaseError = null;\s*\n", "\n", t)
-              # إذا كان firebaseError غير معرّف أصلاً في main()
-              if re.search(r"runApp\(\s*TeamApp\(\s*firebaseInitError\s*:\s*firebaseError\s*\)\s*\)", t) and "String? firebaseError" not in t:
-                  t = re.sub(
-                      r"(Future<void>\s+main\(\)\s+async\s*\{)",
-                      r"\1\n  String? firebaseError;",
-                      t,
-                      count=1,
-                  )
-
-              t = re.sub(
-                  rf"StreamSubscription{lt}[^{gt}]*{gt}\s*{gt}\s*\?\s*_teamSub\s*;",
-                  f"{sub_doc} _teamSub;",
-                  t,
+              t = t.replace(
+                  "home: TeamHomeScreen(firebaseInitError: firebaseError),",
+                  "home: TeamHomeScreen(firebaseInitError: firebaseInitError),",
               )
-              t = re.sub(
-                  rf"StreamSubscription{lt}[^{gt}]*{gt}\s*{gt}\s*\?\s*_requestsSub\s*;",
-                  f"{sub_query} _requestsSub;",
-                  t,
+              t = t.replace(
+                  f"{list_map_t} _pendingRequests = List{list_map_t}[];",
+                  f"{list_map_t} _pendingRequests = {list_map_t}[];",
               )
-              t = re.sub(
-                  rf"List\s*{gt}?\s*_pendingRequests\s*=\s*{gt}?\s*\[\s*\]\s*;",
-                  f"{list_map_str_dyn} _pendingRequests = {list_map_str_dyn}[];",
-                  t,
+              t = t.replace(
+                  f"_pendingRequests = List{list_map_t}[];",
+                  f"_pendingRequests = {list_map_t}[];",
               )
-              t = re.sub(
-                  rf"('\s*(?:invoices|movements)\s*'\s*:\s*const\s*){gt}?\s*\[\s*\]",
-                  rf"\1{list_map_str_dyn}[]",
-                  t,
+              t = t.replace(
+                  f"'invoices': const List{list_map_t}[],",
+                  f"'invoices': const {list_map_t}[],",
               )
-              t = re.sub(
-                  rf"\bas\s+List\s*(?:{lt}[^{gt}]*{gt})?(?=\s*[;,\)])",
-                  f" as {list_dyn}",
-                  t,
+              t = t.replace(
+                  f"'movements': const List{list_map_t}[],",
+                  f"'movements': const {list_map_t}[],",
               )
+              t = t.replace(
+                  f"'invoices': const >[],",
+                  f"'invoices': const {list_map_t}[],",
+              )
+              t = t.replace(
+                  f"'movements': const >[],",
+                  f"'movements': const {list_map_t}[],",
+              )
+              t = t.replace(
+                  f"{list_map_t} _pendingRequests = >[];",
+                  f"{list_map_t} _pendingRequests = {list_map_t}[];",
+              )
+              t = t.replace(
+                  "_pendingRequests = >[];",
+                  f"_pendingRequests = {list_map_t}[];",
+              )
+              main_path.write_text(t, encoding="utf-8")
 
-              lines = t.splitlines()
-              for idx, line in enumerate(lines):
-                  new_line = line
-                  # إصلاح أي List... [ أو >[] أو const [] حتى لو كانت على سطر منفصل
-                  if "serialNumbers" in new_line:
-                      new_line = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_str}[", new_line)
-                  else:
-                      new_line = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_map_str_dyn}[", new_line)
-                      new_line = re.sub(r"=\s*>\s*\[\s*\]", f"= {list_map_str_dyn}[]", new_line)
-                      new_line = re.sub(r"\bconst\s+>\s*\[\s*\]", f"const {list_map_str_dyn}[]", new_line)
-                      new_line = re.sub(r":\s*>\s*\[\s*\]", f": {list_map_str_dyn}[]", new_line)
-                  if new_line != line:
-                      lines[idx] = new_line
-                      print(f"main.dart:{idx+1}: {line.strip()} -> {new_line.strip()}")
-              t = "\n".join(lines) + ("\n" if orig.endswith("\n") else "")
-
-              if t != orig:
-                  main_path.write_text(t, encoding="utf-8")
-
+          svc_path = Path("lib/services/mother_device_service.dart")
           if svc_path.exists():
               s = svc_path.read_text(encoding="utf-8")
-              orig_s = s
-              s = re.sub(
-                  rf"StreamSubscription{lt}QuerySnapshot{gt}\s*{gt}\s*subscribePendingRequests",
-                  f"StreamSubscription{lt}{query_snap}{gt} subscribePendingRequests",
-                  s,
-              )
-              s = re.sub(
-                  rf"void\s+Function\s*\(\s*List\s*{gt}?\s*requests\s*\)",
-                  f"void Function({list_map_str_dyn} requests)",
-                  s,
-              )
-              s = re.sub(
-                  rf"List\s*{gt}?\s*_extractMapList\s*\(",
-                  f"{list_map_str_dyn} _extractMapList(",
-                  s,
-              )
-
-              lines = s.splitlines()
-              for idx, line in enumerate(lines):
-                  new_line = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_map_str_dyn}[", new_line)
-                  new_line = re.sub(r"=\s*>\s*\[\s*\]", f"= {list_map_str_dyn}[]", new_line)
-                  new_line = re.sub(r"\bconst\s+>\s*\[\s*\]", f"const {list_map_str_dyn}[]", new_line)
-                  new_line = re.sub(r":\s*>\s*\[\s*\]", f": {list_map_str_dyn}[]", new_line)
-                  if new_line != line:
-                      lines[idx] = new_line
-                      print(f"mother_device_service.dart:{idx+1}: {line.strip()} -> {new_line.strip()}")
-              s = "\n".join(lines) + ("\n" if orig_s.endswith("\n") else "")
-
-              if s != orig_s:
-                  svc_path.write_text(s, encoding="utf-8")
+              s = s.replace("final list = >[];", f"final list = {list_map_t}[];")
+              s = s.replace("final out = >[];", f"final out = {list_map_t}[];")
+              s = s.replace(f"final list = List{list_map_t}[];", f"final list = {list_map_t}[];")
+              s = s.replace(f"final out = List{list_map_t}[];", f"final out = {list_map_t}[];")
+              svc_path.write_text(s, encoding="utf-8")
           PY
-
-      - name: Inspect Dart files before analyze
-        run: |
-          set -euo pipefail
-          test -f lib/main.dart
-          echo "HEAD: $(git rev-parse HEAD)"
-          echo "main.dart lines: $(wc -l < lib/main.dart)"
-          if [ -f lib/services/mother_device_service.dart ]; then
-            echo "mother_device_service.dart lines: $(wc -l < lib/services/mother_device_service.dart)"
-          else
-            echo "WARNING: lib/services/mother_device_service.dart missing"
-          fi
 
       - name: Analyze app code
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
