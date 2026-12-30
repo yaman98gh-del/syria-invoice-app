@@ -43,7 +43,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseError),
+      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
     );
   }
 }
