@@ -95,7 +95,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final GoogleSignIn _googleSignIn = GoogleSignIn();
 
   int _selectedTab = 0;
-  int _reportPeriodIndex = 0; // 0: يومي، 1: أسبوعي، 2: شهري
+  int _reportPeriodIndex = 0;
   bool showInNewSyp = true;
   bool isMotherDevice = true;
   double usdToNewSypRate = 141.5;
@@ -252,6 +252,24 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _subscribeToTeam(teamId);
   }
 
+  InvoiceRecord? _safeInvoiceFromMap(dynamic raw) {
+    if (raw is! Map) return null;
+    try {
+      return InvoiceRecord.fromMap(Map<String, dynamic>.from(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  StockMovement? _safeMovementFromMap(dynamic raw) {
+    if (raw is! Map) return null;
+    try {
+      return StockMovement.fromMap(Map<String, dynamic>.from(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _subscribeToTeam(String teamId) {
     _cancelSub(_teamSub);
     setState(() {
@@ -272,8 +290,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
       setState(() {
         if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
-          final parsed = rawWarehouses.map((entry) {
-            final wMap = Map<String, dynamic>.from(entry as Map);
+          final parsed = rawWarehouses.whereType().map((entry) {
+            final wMap = Map<String, dynamic>.from(entry);
             final wId = (wMap['id'] ?? 'w').toString();
             final rawItems = (wMap['items'] as List<dynamic>? ?? []);
             return WarehouseStore(
@@ -285,8 +303,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               address: (wMap['address'] ?? '').toString(),
               invoiceFooterNote:
                   (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
-              items: rawItems.map((i) {
-                final itemMap = Map<String, dynamic>.from(i as Map);
+              items: rawItems.whereType().map((i) {
+                final itemMap = Map<String, dynamic>.from(i);
                 if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
                   itemMap['sellPrice'] = itemMap['priceNewSyp'];
                 }
@@ -301,20 +319,24 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             );
           }).toList();
 
-          warehouses
-            ..clear()
-            ..addAll(parsed);
-          if (activeWarehouseIndex >= warehouses.length) {
-            activeWarehouseIndex = 0;
+          if (parsed.isNotEmpty) {
+            warehouses
+              ..clear()
+              ..addAll(parsed);
+            if (activeWarehouseIndex >= warehouses.length) {
+              activeWarehouseIndex = 0;
+            }
           }
         }
 
         if (rawInvoices != null) {
+          final parsedInvoices = rawInvoices
+              .map(_safeInvoiceFromMap)
+              .whereType<InvoiceRecord>()
+              .toList();
           invoices
             ..clear()
-            ..addAll(rawInvoices.map(
-              (e) => InvoiceRecord.fromMap(Map<String, dynamic>.from(e as Map)),
-            ));
+            ..addAll(parsedInvoices);
           final maxNum = invoices.fold<int>(
             1000,
             (prev, inv) => inv.invoiceNumber > prev ? inv.invoiceNumber : prev,
@@ -323,11 +345,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         }
 
         if (rawMovements != null) {
+          final parsedMovements = rawMovements
+              .map(_safeMovementFromMap)
+              .whereType<StockMovement>()
+              .toList();
           movements
             ..clear()
-            ..addAll(rawMovements.map(
-              (e) => StockMovement.fromMap(Map<String, dynamic>.from(e as Map)),
-            ));
+            ..addAll(parsedMovements);
         }
 
         syncStatus = 'تمت المزامنة مع الفريق ($teamId)';
@@ -728,7 +752,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       final invId = 'inv_${DateTime.now().millisecondsSinceEpoch}';
                       final invNumber = _nextInvoiceNumber++;
 
-                      // التحقق من توفر الكميات وخصمها
                       for (final line in _cartLines) {
                         final idx = currentWarehouse.items
                             .indexWhere((p) => p.id == line.itemId);
@@ -761,12 +784,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
                       setState(() {
                         for (final line in _cartLines) {
-                          final item = currentWarehouse.items
-                              .firstWhere((p) => p.id == line.itemId);
-                          final updatedQty =
-                              (item.quantity - line.quantity).clamp(0.0, double.infinity);
                           final itemIdx = currentWarehouse.items
                               .indexWhere((p) => p.id == line.itemId);
+                          if (itemIdx == -1) continue;
+                          final item = currentWarehouse.items[itemIdx];
+                          final updatedQty = (item.quantity - line.quantity)
+                              .clamp(0.0, double.infinity);
                           currentWarehouse.items[itemIdx] =
                               item.copyWith(quantity: updatedQty);
                           _recordMovement(
@@ -799,6 +822,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _showInvoicePreviewDialog(InvoiceRecord inv) {
+    final paymentLabel = inv.paymentMethod.label;
+    final subtotalText = formatMoney(inv.subtotal);
+    final discountText = formatMoney(inv.discount);
+    final grandTotalText = formatMoney(inv.grandTotal);
+    final paidText = formatMoney(inv.paidAmount);
+    final debtText = formatMoney(inv.remainingDebt);
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -810,7 +840,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             children: [
               Text('الزبون: ${inv.customerOrSupplierName}'),
               if (inv.customerPhone.isNotEmpty) Text('الهاتف: ${inv.customerPhone}'),
-              Text('الدفع: ${inv.paymentMethod.label}'),
+              Text('الدفع: $paymentLabel'),
               Text(
                 'التاريخ: ${inv.createdAt.year}-${inv.createdAt.month.toString().padLeft(2, '0')}-${inv.createdAt.day.toString().padLeft(2, '0')}',
               ),
@@ -828,16 +858,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 ),
               ),
               const Divider(),
-              Text('المجموع: ${formatMoney(inv.subtotal)}'),
-              if (inv.discount > 0) Text('الخصم: ${formatMoney(inv.discount)}'),
+              Text('المجموع: $subtotalText'),
+              if (inv.discount > 0) Text('الخصم: $discountText'),
               Text(
-                'الإجمالي النهائي: ${formatMoney(inv.grandTotal)}',
+                'الإجمالي النهائي: $grandTotalText',
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              Text('المدفوع: ${formatMoney(inv.paidAmount)}'),
+              Text('المدفوع: $paidText'),
               if (inv.remainingDebt > 0)
                 Text(
-                  'المتبقي (ذمم): ${formatMoney(inv.remainingDebt)}',
+                  'المتبقي (ذمم): $debtText',
                   style: TextStyle(color: Colors.red.shade700),
                 ),
               if (inv.notes.isNotEmpty) ...[
@@ -965,7 +995,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final priceCtrl = TextEditingController(text: item.sellPrice.toStringAsFixed(1));
     final serialCtrl = TextEditingController(text: item.serialNumbers.join(', '));
     UnitType unit = item.unit;
-    String? pickedImagePath = item.imagePath;
+    String? pickedImagePath = item.imageUrl;
 
     final attrCtrls = {
       for (final f in template.extraFields)
@@ -1121,11 +1151,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         .toList();
 
                     setState(() {
-                      final idx = currentWarehouse.items.indexWhere((p) => p.id == item.id);
+                      final idx =
+                          currentWarehouse.items.indexWhere((p) => p.id == item.id);
                       if (idx != -1) {
                         currentWarehouse.items[idx] = item.copyWith(
                           name: nameCtrl.text.trim(),
-                          code: codeCtrl.text.trim().isEmpty ? item.code : codeCtrl.text.trim(),
+                          code: codeCtrl.text.trim().isEmpty
+                              ? item.code
+                              : codeCtrl.text.trim(),
                           unit: unit,
                           quantity: qty,
                           costPrice: cost,
@@ -1552,21 +1585,22 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             child: Center(child: Text('لا توجد فواتير مسجلة في هذا المخزن.')),
           )
         else
-          ...wInvoices.reversed.map(
-            (inv) => Card(
+          ...wInvoices.reversed.map((inv) {
+            final titleText = 'فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}';
+            final subtitleText = '${inv.lines.length} أصناف • ${inv.paymentMethod.label}';
+            final totalText = formatMoney(inv.grandTotal);
+            return Card(
               child: ListTile(
-                title: Text('فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}'),
-                subtitle: Text(
-                  '${inv.lines.length} أصناف • ${inv.paymentMethod.label}',
-                ),
+                title: Text(titleText),
+                subtitle: Text(subtitleText),
                 trailing: Text(
-                  formatMoney(inv.grandTotal),
+                  totalText,
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 onTap: () => _showInvoicePreviewDialog(inv),
               ),
-            ),
-          ),
+            );
+          }),
       ],
     );
   }
