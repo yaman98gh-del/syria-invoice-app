@@ -15,7 +15,7 @@ import 'package:team_app/models/erp_models.dart';
 import 'app_settings.dart';
 import 'security/activation_gate.dart';
 import 'services/mother_device_service.dart';
-import 'services/pin_hasher.dart';
+import 'security/pin_hasher.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
