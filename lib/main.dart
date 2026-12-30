@@ -11,7 +11,6 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:team_app/models/erp_models.dart';
-import 'package:team_app/services/mother_device_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -140,15 +139,11 @@ class TeamHomeScreen extends StatefulWidget {
 class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final ImagePicker _picker = ImagePicker();
   final GoogleSignIn _googleSignIn = GoogleSignIn();
-  late final MotherDeviceService _motherService;
 
   int _selectedTab = 0;
   int _reportPeriodIndex = 0;
   bool showInNewSyp = true;
   bool isMotherDevice = true;
-  bool isUpdatingMother = false;
-  String? _motherDeviceId;
-  List> _pendingRequests = >[];
   double usdToNewSypRate = 141.5;
   String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
@@ -159,7 +154,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   String? _accountDocId;
   Object? _teamSub;
   Object? _authSub;
-  StreamSubscription<QuerySnapshot>>? _requestsSub;
 
   late final TextEditingController _branchCtrl;
   String syncStatus = 'محلي (بياناتك محفوظة على الجهاز وتصمد بعد التحديث)';
@@ -196,6 +190,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   File _localStoreFile(String scopeKey) {
     final safeKey = scopeKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    // يستخدم مساراً ثابتاً داخل مجلد بيانات التطبيق المعزول في Android
+    // ولا يُحذف عند التحديث فوق النسخة القديمة (update).
     return File('/data/data/team_app/files/taim_store_$safeKey.json');
   }
 
@@ -209,7 +205,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         'branch': _branchCtrl.text,
         'activeWarehouseIndex': activeWarehouseIndex,
         'nextInvoiceNumber': _nextInvoiceNumber,
-        'isMotherDevice': isMotherDevice,
         'warehouses': warehouses.map((w) => w.toMap()).toList(),
         'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
         'movements': movements.take(600).map((e) => e.toMap()).toList(),
@@ -258,19 +253,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final rawInvoices = data['invoices'] as List<dynamic>?;
     final rawMovements = data['movements'] as List<dynamic>?;
     final branch = data['branch']?.toString();
-    final savedMotherFlag = data['isMotherDevice'] as bool?;
-    final motherId = (data['motherDeviceId'] ?? '').toString().trim();
 
     setState(() {
       if (branch != null && branch.isNotEmpty) {
         _branchCtrl.text = branch;
       }
-      if (motherId.isNotEmpty && _motherDeviceId != null) {
-        isMotherDevice = motherId == _motherDeviceId;
-      } else if (savedMotherFlag != null) {
-        isMotherDevice = savedMotherFlag;
-      }
-
       if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
         final parsed = rawWarehouses
             .whereType()
@@ -328,18 +315,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _loadLocalSnapshot(user: null);
 
     if (widget.firebaseInitError != null) {
-      _motherService = MotherDeviceService();
       syncStatus = 'وضع محلي فقط (محفوظ على الجهاز ضد التحديثات)';
     } else {
-      _motherService = MotherDeviceService(db: FirebaseFirestore.instance);
-      _initMotherDeviceId();
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) async {
         if (!mounted) return;
         setState(() => _currentUser = user);
         _cancelSub(_teamSub);
         _teamSub = null;
-        await _requestsSub?.cancel();
-        _requestsSub = null;
 
         if (user != null) {
           await _loadLocalSnapshot(user: user);
@@ -349,7 +331,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           if (!mounted) return;
           setState(() {
             _accountDocId = null;
-            _pendingRequests = >[];
             syncStatus = 'وضع محلي غير مربوط — بياناتك محفوظة عند التحديث';
           });
         }
@@ -363,20 +344,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
-  Future<void> _initMotherDeviceId() async {
-    try {
-      final devId = await _motherService.getOrCreateDeviceId();
-      if (mounted) {
-        setState(() => _motherDeviceId = devId);
-      }
-    } catch (_) {}
-  }
-
   @override
   void dispose() {
     _cancelSub(_authSub);
     _cancelSub(_teamSub);
-    _requestsSub?.cancel();
     _rateTimer?.cancel();
     _branchCtrl.dispose();
     super.dispose();
@@ -420,6 +391,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final snap = await vaultRef.get();
 
     if (!snap.exists || snap.data() == null) {
+      // مستودع جديد خاص بهذا الحساب فقط، ولا يُنسخ من حساب سابق
       final emptyWarehouses = [
         WarehouseStore(
           id: 'w1',
@@ -435,8 +407,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         'branch': _branchCtrl.text,
         'activeWarehouseIndex': 0,
         'warehouses': emptyWarehouses.map((w) => w.toMap()).toList(),
-        'invoices': const >[],
-        'movements': const >[],
+        'invoices': const [],
+        'movements': const [],
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     }
@@ -464,7 +436,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   void _subscribeToAccountVault(String vaultId, User user) {
     _cancelSub(_teamSub);
-    _requestsSub?.cancel();
     setState(() {
       _accountDocId = vaultId;
       syncStatus = 'مستودع الحساب: ${user.email ?? vaultId}';
@@ -486,72 +457,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         });
       }
     });
-
-    _requestsSub = _motherService.subscribePendingRequests(
-      vaultId: vaultId,
-      onData: (reqs) {
-        if (!mounted) return;
-        setState(() => _pendingRequests = reqs);
-      },
-    );
-  }
-
-  Future<void> _toggleMotherDevice(bool enable) async {
-    if (isUpdatingMother) return;
-    final user = _currentUser;
-    final vaultId = _accountDocId;
-
-    if (user == null || vaultId == null || widget.firebaseInitError != null) {
-      setState(() => isMotherDevice = enable);
-      await _saveLocalSnapshot(user: user);
-      _showSnack(
-        enable
-            ? 'تم تحديد هذا الجهاز كهاتف أم محلياً (اربط حساب غوغل للمزامنة).'
-            : 'تم إلغاء قفل الهاتف الأم محلياً.',
-      );
-      return;
-    }
-
-    setState(() => isUpdatingMother = true);
-    try {
-      final msg = await _motherService.toggleLock(
-        user: user,
-        vaultId: vaultId,
-        enable: enable,
-      );
-      if (mounted) {
-        setState(() => isMotherDevice = enable);
-      }
-      await _saveLocalSnapshot(user: user);
-      _showSnack(msg);
-    } on StateError catch (e) {
-      if (e.message == 'LOCKED_BY_OTHER') {
-        _showSnack('هذا الحساب مقفل على هاتف أم آخر ولا يمكن تفعيله من هنا.');
-      } else if (e.message == 'NOT_OWNER_DEVICE') {
-        _showSnack('لا يمكنك إلغاء قفل الهاتف الأم من جهاز غير المالك.');
-      } else {
-        _showSnack('تعذر تحديث حالة الهاتف الأم.');
-      }
-    } catch (e) {
-      _showSnack('فشل تحديث الهاتف الأم: $e');
-    } finally {
-      if (mounted) setState(() => isUpdatingMother = false);
-    }
-  }
-
-  Future<void> _reviewPendingRequest(String reqId, bool approve) async {
-    final vaultId = _accountDocId;
-    if (vaultId == null || widget.firebaseInitError != null) return;
-    try {
-      await _motherService.reviewChangeRequest(
-        vaultId: vaultId,
-        reqId: reqId,
-        approve: approve,
-      );
-      _showSnack(approve ? 'تمت الموافقة على الطلب وتحديث المخزون.' : 'تم رفض الطلب.');
-    } catch (e) {
-      _showSnack('تعذر معالجة الطلب: $e');
-    }
   }
 
   Future<void> _persistAllState() async {
@@ -1835,66 +1740,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         ),
         const SizedBox(height: 12),
         Card(
-          child: Column(
-            children: [
-              SwitchListTile(
-                title: const Text('الزر الأم — هذا الجهاز هو الهاتف الأم'),
-                subtitle: Text(
-                  isMotherDevice
-                      ? 'مفعّل: تعديلات هذا الجهاز تُعتمد وتُفرض على بقية الأجهزة'
-                      : 'غير مفعّل: الأجهزة الفرعية ترسل طلبات تغيير للمراجعة',
-                ),
-                value: isMotherDevice,
-                onChanged: isUpdatingMother ? null : _toggleMotherDevice,
-              ),
-              if (_motherDeviceId != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Text(
-                      'معرّف الجهاز: $_motherDeviceId',
-                      style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                    ),
-                  ),
-                ),
-            ],
+          child: SwitchListTile(
+            title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
+            subtitle: const Text('تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الأجهزة'),
+            value: isMotherDevice,
+            onChanged: (val) => setState(() => isMotherDevice = val),
           ),
         ),
-        if (isMotherDevice && _pendingRequests.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          const Text(
-            'طلبات التغيير المعلّقة من الأجهزة الفرعية',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const SizedBox(height: 6),
-          ..._pendingRequests.map((req) {
-            final reqId = (req['id'] ?? '').toString();
-            final action = (req['action'] ?? 'تعديل').toString();
-            final requester = (req['requesterEmail'] ?? 'جهاز فرعي').toString();
-            return Card(
-              child: ListTile(
-                title: Text('إجراء: $action'),
-                subtitle: Text('من: $requester'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.check_circle, color: Color(0xFF1B5E20)),
-                      tooltip: 'اعتماد',
-                      onPressed: () => _reviewPendingRequest(reqId, true),
-                    ),
-                    IconButton(
-                      icon: Icon(Icons.cancel, color: Colors.red.shade700),
-                      tooltip: 'رفض',
-                      onPressed: () => _reviewPendingRequest(reqId, false),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-        ],
       ],
     );
   }
