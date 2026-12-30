@@ -184,40 +184,21 @@ jobs:
                   fixed = re.sub(r"^Import\b", "import", txt, flags=re.MULTILINE)
                   if fixed != txt:
                       p.write_text(fixed, encoding="utf-8")
-                      print(f"Fixed Import casing in {p}")
 
           if main_path.exists():
               t = main_path.read_text(encoding="utf-8")
               orig = t
 
-              # إصلاح firebaseError في runApp إذا سقط تعريفه
-              t = re.sub(
-                  r"runApp\(\s*TeamApp\(\s*firebaseInitError\s*:\s*firebaseError\s*\)\s*\)\s*;",
-                  "const String? firebaseError = null;\n  runApp(TeamApp(firebaseInitError: firebaseError));",
-                  t,
-              )
-
-              # إصلاح whereType المكسورة للـ Map وInvoiceRecord وStockMovement
-              t = re.sub(
-                  rf"\.whereType{lt}Map{gt}\(\)\s*\.map\(([^)]*InvoiceRecord[^)]*)\)",
-                  rf".map(\1).whereType{lt}InvoiceRecord{gt}()",
-                  t,
-              )
-              t = re.sub(
-                  rf"\.whereType{lt}Map{gt}\(\)\s*\.map\(([^)]*StockMovement[^)]*)\)",
-                  rf".map(\1).whereType{lt}StockMovement{gt}()",
-                  t,
-              )
-              t = re.sub(
-                  rf"_safeInvoiceFromMap\)\.whereType{lt}Map{gt}\(\)",
-                  rf"_safeInvoiceFromMap).whereType{lt}InvoiceRecord{gt}()",
-                  t,
-              )
-              t = re.sub(
-                  rf"_safeMovementFromMap\)\.whereType{lt}Map{gt}\(\)",
-                  rf"_safeMovementFromMap).whereType{lt}StockMovement{gt}()",
-                  t,
-              )
+              # إزالة التعريف المكرر الذي أضافته المحاولة السابقة
+              t = re.sub(r"\n\s*const String\? firebaseError = null;\s*\n", "\n", t)
+              # إذا كان firebaseError غير معرّف أصلاً في main()
+              if re.search(r"runApp\(\s*TeamApp\(\s*firebaseInitError\s*:\s*firebaseError\s*\)\s*\)", t) and "String? firebaseError" not in t:
+                  t = re.sub(
+                      r"(Future<void>\s+main\(\)\s+async\s*\{)",
+                      r"\1\n  String? firebaseError;",
+                      t,
+                      count=1,
+                  )
 
               t = re.sub(
                   rf"StreamSubscription{lt}[^{gt}]*{gt}\s*{gt}\s*\?\s*_teamSub\s*;",
@@ -248,23 +229,14 @@ jobs:
               lines = t.splitlines()
               for idx, line in enumerate(lines):
                   new_line = line
+                  # إصلاح أي List... [ أو >[] أو const [] حتى لو كانت على سطر منفصل
                   if "serialNumbers" in new_line:
-                      new_line = re.sub(
-                          rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
-                          f"{list_str}[",
-                          new_line,
-                      )
+                      new_line = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_str}[", new_line)
                   else:
-                      new_line = re.sub(
-                          rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
-                          f"{list_map_str_dyn}[",
-                          new_line,
-                      )
-                      new_line = re.sub(
-                          rf"(\bconst\s+){gt}?\s*\[\s*\]",
-                          rf"\1{list_map_str_dyn}[]",
-                          new_line,
-                      )
+                      new_line = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_map_str_dyn}[", new_line)
+                      new_line = re.sub(r"=\s*>\s*\[\s*\]", f"= {list_map_str_dyn}[]", new_line)
+                      new_line = re.sub(r"\bconst\s+>\s*\[\s*\]", f"const {list_map_str_dyn}[]", new_line)
+                      new_line = re.sub(r":\s*>\s*\[\s*\]", f": {list_map_str_dyn}[]", new_line)
                   if new_line != line:
                       lines[idx] = new_line
                       print(f"main.dart:{idx+1}: {line.strip()} -> {new_line.strip()}")
@@ -272,7 +244,6 @@ jobs:
 
               if t != orig:
                   main_path.write_text(t, encoding="utf-8")
-                  print("Patched lib/main.dart")
 
           if svc_path.exists():
               s = svc_path.read_text(encoding="utf-8")
@@ -288,33 +259,17 @@ jobs:
                   s,
               )
               s = re.sub(
-                  rf"final\s+list\s*=\s*{gt}?\s*\[\s*\]\s*;",
-                  f"final list = {list_map_str_dyn}[];",
-                  s,
-              )
-              s = re.sub(
                   rf"List\s*{gt}?\s*_extractMapList\s*\(",
                   f"{list_map_str_dyn} _extractMapList(",
-                  s,
-              )
-              s = re.sub(
-                  rf"final\s+out\s*=\s*{gt}?\s*\[\s*\]\s*;",
-                  f"final out = {list_map_str_dyn}[];",
                   s,
               )
 
               lines = s.splitlines()
               for idx, line in enumerate(lines):
-                  new_line = re.sub(
-                      rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
-                      f"{list_map_str_dyn}[",
-                      line,
-                  )
-                  new_line = re.sub(
-                      rf"(\bconst\s+){gt}?\s*\[\s*\]",
-                      rf"\1{list_map_str_dyn}[]",
-                      new_line,
-                  )
+                  new_line = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_map_str_dyn}[", new_line)
+                  new_line = re.sub(r"=\s*>\s*\[\s*\]", f"= {list_map_str_dyn}[]", new_line)
+                  new_line = re.sub(r"\bconst\s+>\s*\[\s*\]", f"const {list_map_str_dyn}[]", new_line)
+                  new_line = re.sub(r":\s*>\s*\[\s*\]", f": {list_map_str_dyn}[]", new_line)
                   if new_line != line:
                       lines[idx] = new_line
                       print(f"mother_device_service.dart:{idx+1}: {line.strip()} -> {new_line.strip()}")
@@ -322,7 +277,6 @@ jobs:
 
               if s != orig_s:
                   svc_path.write_text(s, encoding="utf-8")
-                  print("Patched lib/services/mother_device_service.dart")
           PY
 
       - name: Inspect Dart files before analyze
