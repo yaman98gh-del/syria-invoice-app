@@ -26,9 +26,12 @@ class ActivationGate extends StatefulWidget {
 }
 
 class _ActivationGateState extends State<ActivationGate> {
+  final MotherDeviceService _motherService = MotherDeviceService();
+
   StreamSubscription<User?>? _authSub;
   StreamSubscription<DocumentSnapshot>>? _ownerSub;
-  StreamSubscription<DocumentSnapshot>>? _deviceSub;
+  StreamSubscription?>? _accessReqSub;
+  StreamSubscription<DocumentSnapshot>>? _legacyDeviceSub;
   User? _user;
   String _deviceId = '';
   String? _ownerUid;
@@ -42,10 +45,12 @@ class _ActivationGateState extends State<ActivationGate> {
   bool get _allowed =>
       _isOwner || (_ownerUid != null && _activation?['status'] == 'approved');
 
-  DocumentReference> get _deviceRef => FirebaseFirestore
-      .instance
-      .collection('device_activations')
-      .doc('${_deviceId}_${_user!.uid}');
+  String get _vaultId => 'acc_${_user!.uid}';
+
+  DocumentReference> get _legacyDeviceRef =>
+      FirebaseFirestore.instance
+          .collection('device_activations')
+          .doc('${_deviceId}_${_user!.uid}');
 
   @override
   void initState() {
@@ -57,7 +62,8 @@ class _ActivationGateState extends State<ActivationGate> {
 
   Future<void> _onUser(User? user) async {
     await _ownerSub?.cancel();
-    await _deviceSub?.cancel();
+    await _accessReqSub?.cancel();
+    await _legacyDeviceSub?.cancel();
     if (!mounted) return;
     setState(() {
       _user = user;
@@ -69,7 +75,7 @@ class _ActivationGateState extends State<ActivationGate> {
     _refresh();
     if (user == null) return;
 
-    _deviceId = await MotherDeviceService().getOrCreateDeviceId();
+    _deviceId = await _motherService.getOrCreateDeviceId();
     if (!mounted || _user?.uid != user.uid) return;
 
     _ownerSub = FirebaseFirestore.instance
@@ -82,12 +88,25 @@ class _ActivationGateState extends State<ActivationGate> {
       _refresh();
     }, onError: _fail);
 
-    _deviceSub =
-        _deviceRef.snapshots(includeMetadataChanges: true).listen((doc) {
-      if (!doc.exists && doc.metadata.isFromCache) return;
-      _activation = doc.data();
-      _activationChecked = true;
-      _refresh();
+    final vaultId = 'acc_${user.uid}';
+    _accessReqSub = _motherService
+        .watchAccessRequestForDevice(vaultId: vaultId, deviceId: _deviceId)
+        .listen((data) {
+      if (!mounted || _user?.uid != user.uid) return;
+      if (data != null) {
+        _activation = data;
+        _activationChecked = true;
+        _refresh();
+      } else {
+        _legacyDeviceSub ??= _legacyDeviceRef
+            .snapshots(includeMetadataChanges: true)
+            .listen((doc) {
+          if (!doc.exists && doc.metadata.isFromCache) return;
+          _activation = doc.data();
+          _activationChecked = true;
+          _refresh();
+        }, onError: _fail);
+      }
     }, onError: _fail);
   }
 
@@ -138,14 +157,18 @@ class _ActivationGateState extends State<ActivationGate> {
 
   Future<void> _request() => _run(() async {
         final code = 100000 + Random.secure().nextInt(900000);
-        await _deviceRef.set(<String, dynamic>{
+        await _motherService.submitAccessRequest(
+          user: _user!,
+          vaultId: _vaultId,
+        );
+        await _legacyDeviceRef.set(<String, dynamic>{
           'deviceId': _deviceId,
           'uid': _user!.uid,
           'email': _user!.email ?? '',
           'code': '$code',
           'status': 'pending',
           'requestedAt': FieldValue.serverTimestamp(),
-        });
+        }, SetOptions(merge: true));
       });
 
   Future<void> _signOut() => _run(() async {
@@ -157,7 +180,8 @@ class _ActivationGateState extends State<ActivationGate> {
   void dispose() {
     _authSub?.cancel();
     _ownerSub?.cancel();
-    _deviceSub?.cancel();
+    _accessReqSub?.cancel();
+    _legacyDeviceSub?.cancel();
     super.dispose();
   }
 
@@ -179,7 +203,7 @@ class _ActivationGateState extends State<ActivationGate> {
       message = tr(
           'بانتظار موافقة الهاتف الأم لهذا الطلب.',
           'Waiting for mother device approval for this request.');
-    } else if (status == 'revoked') {
+    } else if (status == 'revoked' || status == 'rejected') {
       message = tr('أوقف المالك تفعيل هذا الجهاز.',
           'The owner has revoked this device.');
     } else if (_ownerUid == null || !_activationChecked) {
