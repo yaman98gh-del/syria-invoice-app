@@ -156,12 +156,15 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Inspect lib/main.dart before analyze
+      - name: Inspect Dart files before analyze
         run: |
           set -euo pipefail
           test -f lib/main.dart
           echo "HEAD: $(git rev-parse HEAD)"
-          echo "Lines: $(wc -l < lib/main.dart)"
+          echo "main.dart lines: $(wc -l < lib/main.dart)"
+          if [ -f lib/services/mother_device_service.dart ]; then
+            echo "mother_device_service.dart lines: $(wc -l < lib/services/mother_device_service.dart)"
+          fi
           head -n 5 lib/main.dart
           echo "--- around 147-152 ---"
           nl -ba lib/main.dart | sed -n '142,156p' || true
