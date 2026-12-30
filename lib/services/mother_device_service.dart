@@ -5,7 +5,8 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-import 'pin_hasher.dart';
+import '../security/pin_hasher.dart';
+
 
 enum MotherLockStatus { inactive, activeHere, lockedElsewhere }
 
