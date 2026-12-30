@@ -9,6 +9,11 @@ import 'package:google_sign_in/google_sign_in.dart';
 import '../app_settings.dart';
 import '../services/mother_device_service.dart';
 
+typedef JsonMap = Map<String, dynamic>;
+typedef JsonSnapshot = DocumentSnapshot<JsonMap>;
+typedef JsonList = List<JsonMap>;
+typedef JsonQuery = QuerySnapshot<JsonMap>;
+
 class ActivationGate extends StatefulWidget {
   final String? firebaseInitError;
   final Widget child;
@@ -26,31 +31,49 @@ class ActivationGate extends StatefulWidget {
 }
 
 class _ActivationGateState extends State<ActivationGate> {
-  final MotherDeviceService _motherService = MotherDeviceService();
-
+  final MotherDeviceService _service = MotherDeviceService();
   StreamSubscription<User?>? _authSub;
-  StreamSubscription<DocumentSnapshot>>? _ownerSub;
-  StreamSubscription?>? _accessReqSub;
-  StreamSubscription<DocumentSnapshot>>? _legacyDeviceSub;
+  StreamSubscription<JsonSnapshot>? _ownerSub;
+  StreamSubscription<JsonSnapshot>? _deviceSub;
+  StreamSubscription<JsonSnapshot>? _accountSub;
+  StreamSubscription<JsonMap?>? _accessSub;
+  StreamSubscription<MotherLockInfo>? _motherSub;
+  StreamSubscription<JsonList>? _pendingSub;
   User? _user;
   String _deviceId = '';
   String? _ownerUid;
-  Map<String, dynamic>? _activation;
+  JsonMap? _activation;
+  JsonMap? _access;
+  List<JsonMap> _pending = <JsonMap>[];
+  bool _accountActive = false;
   bool _activationChecked = false;
   bool _busy = false;
   String? _error;
-
-  bool get _isOwner => _user != null && _ownerUid == _user!.uid;
-
-  bool get _allowed =>
-      _isOwner || (_ownerUid != null && _activation?['status'] == 'approved');
+  int _generation = 0;
 
   String get _vaultId => 'acc_${_user!.uid}';
 
-  DocumentReference> get _legacyDeviceRef =>
-      FirebaseFirestore.instance
-          .collection('device_activations')
-          .doc('${_deviceId}_${_user!.uid}');
+  bool get _isOwner => _user != null && _ownerUid == _user!.uid;
+
+  bool get _allowed {
+    if (_isOwner) return true;
+    if (_user == null || _ownerUid == null) return false;
+    if (_activation?['status'] == 'revoked') return false;
+    final access = _access?['status'];
+    if (access == 'rejected') return false;
+    if (access == 'approved' && _accountActive) return true;
+    return _activation?['status'] == 'approved';
+  }
+
+  bool get _canRequest =>
+      _activationChecked &&
+      (_activation == null ||
+          (_accountActive &&
+              (_access == null || _access?['status'] == 'rejected')));
+
+  DocumentReference<JsonMap> get _deviceRef => FirebaseFirestore.instance
+      .collection('device_activations')
+      .doc('${_deviceId}_${_user!.uid}');
 
   @override
   void initState() {
@@ -60,58 +83,109 @@ class _ActivationGateState extends State<ActivationGate> {
     }
   }
 
+  void _cancelUserStreams() {
+    _ownerSub?.cancel();
+    _deviceSub?.cancel();
+    _accountSub?.cancel();
+    _cancelVaultStreams();
+  }
+
+  void _cancelVaultStreams() {
+    _accessSub?.cancel();
+    _motherSub?.cancel();
+    _pendingSub?.cancel();
+    _pendingSub = null;
+    _access = null;
+    _pending = <JsonMap>[];
+  }
+
   Future<void> _onUser(User? user) async {
-    await _ownerSub?.cancel();
-    await _accessReqSub?.cancel();
-    await _legacyDeviceSub?.cancel();
+    final generation = ++_generation;
+    _cancelUserStreams();
     if (!mounted) return;
-    setState(() {
-      _user = user;
-      _ownerUid = null;
-      _activation = null;
-      _activationChecked = false;
-      _error = null;
-    });
+    _user = user;
+    _ownerUid = null;
+    _activation = null;
+    _accountActive = false;
+    _activationChecked = false;
+    _error = null;
     _refresh();
     if (user == null) return;
 
-    _deviceId = await _motherService.getOrCreateDeviceId();
-    if (!mounted || _user?.uid != user.uid) return;
+    final deviceId = await _service.getOrCreateDeviceId();
+    if (!mounted || generation != _generation) return;
+    _deviceId = deviceId;
+    final db = FirebaseFirestore.instance;
 
-    _ownerSub = FirebaseFirestore.instance
+    _ownerSub = db
         .collection('app_config')
         .doc('owner')
         .snapshots(includeMetadataChanges: true)
         .listen((doc) {
       if (!doc.exists && doc.metadata.isFromCache) return;
-      _ownerUid = (doc.data()?['uid'] ?? '').toString();
+      final uid = (doc.data()?['uid'] ?? '').toString();
+      final becameOwner = uid == user.uid && _ownerUid != uid;
+      _ownerUid = uid;
+      if (becameOwner) _listenToVault();
       _refresh();
     }, onError: _fail);
 
-    final vaultId = 'acc_${user.uid}';
-    _accessReqSub = _motherService
+    _deviceSub =
+        _deviceRef.snapshots(includeMetadataChanges: true).listen((doc) {
+      if (!doc.exists && doc.metadata.isFromCache) return;
+      _activation = doc.data();
+      _activationChecked = true;
+      _refresh();
+    }, onError: _fail);
+
+    _accountSub = db
+        .collection('activated_users')
+        .doc(user.uid)
+        .snapshots()
+        .listen((doc) {
+      final active = doc.data()?['active'] == true;
+      final changed = active != _accountActive;
+      _accountActive = active;
+      if (changed) _listenToVault();
+      _refresh();
+    }, onError: _fail);
+
+    _listenToVault();
+  }
+
+  void _listenToVault() {
+    _cancelVaultStreams();
+    final vaultId = _vaultId;
+
+    _accessSub = _service
         .watchAccessRequestForDevice(vaultId: vaultId, deviceId: _deviceId)
         .listen((data) {
-      if (!mounted || _user?.uid != user.uid) return;
-      if (data != null) {
-        _activation = data;
-        _activationChecked = true;
+      _access = data;
+      _refresh();
+    }, onError: (Object _) {
+      _access = null;
+      _refresh();
+    });
+
+    _motherSub =
+        _service.watchMotherLock(vaultId: vaultId).listen((info) {
+      if (info.status != MotherLockStatus.activeHere) {
+        _pendingSub?.cancel();
+        _pendingSub = null;
+        _pending = <JsonMap>[];
         _refresh();
-      } else {
-        _legacyDeviceSub ??= _legacyDeviceRef
-            .snapshots(includeMetadataChanges: true)
-            .listen((doc) {
-          if (!doc.exists && doc.metadata.isFromCache) return;
-          _activation = doc.data();
-          _activationChecked = true;
-          _refresh();
-        }, onError: _fail);
+        return;
       }
-    }, onError: _fail);
+      _pendingSub ??= _service
+          .watchPendingAccessRequests(vaultId: vaultId)
+          .listen((requests) {
+        _pending = requests;
+        _refresh();
+      }, onError: (Object _) {});
+    }, onError: (Object _) {});
   }
 
   void _fail(Object error) {
-    _ownerUid = null;
     _error = tr(
       'تعذر التحقق من التفعيل. تحقق من الإنترنت وقواعد الأمان.',
       'Could not verify activation. Check the connection and security rules.',
@@ -156,19 +230,29 @@ class _ActivationGateState extends State<ActivationGate> {
       });
 
   Future<void> _request() => _run(() async {
-        final code = 100000 + Random.secure().nextInt(900000);
-        await _motherService.submitAccessRequest(
-          user: _user!,
+        _error = null;
+        if (_activation == null) {
+          final code = 100000 + Random.secure().nextInt(900000);
+          await _deviceRef.set(<String, dynamic>{
+            'deviceId': _deviceId,
+            'uid': _user!.uid,
+            'email': _user!.email ?? '',
+            'code': '$code',
+            'status': 'pending',
+            'requestedAt': FieldValue.serverTimestamp(),
+          });
+        }
+        if (_accountActive) {
+          await _service.submitAccessRequest(user: _user!, vaultId: _vaultId);
+        }
+      });
+
+  Future<void> _review(String requestId, bool approve) => _run(() async {
+        await _service.reviewAccessRequest(
           vaultId: _vaultId,
+          requestId: requestId,
+          approve: approve,
         );
-        await _legacyDeviceRef.set(<String, dynamic>{
-          'deviceId': _deviceId,
-          'uid': _user!.uid,
-          'email': _user!.email ?? '',
-          'code': '$code',
-          'status': 'pending',
-          'requestedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
       });
 
   Future<void> _signOut() => _run(() async {
@@ -178,17 +262,62 @@ class _ActivationGateState extends State<ActivationGate> {
 
   @override
   void dispose() {
+    _generation++;
     _authSub?.cancel();
-    _ownerSub?.cancel();
-    _accessReqSub?.cancel();
-    _legacyDeviceSub?.cancel();
+    _cancelUserStreams();
     super.dispose();
+  }
+
+  Widget _buildRequestCard() {
+    final request = _pending.first;
+    final requestId = request['id'].toString();
+    return Card(
+      margin: const EdgeInsets.all(12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              tr('طلب دخول من جهاز جديد (${_pending.length})',
+                  'New device access request (${_pending.length})'),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Text('${request['requesterEmail']}\n${request['deviceId']}',
+                textAlign: TextAlign.center),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                TextButton(
+                  onPressed: _busy ? null : () => _review(requestId, false),
+                  child: Text(tr('رفض', 'Reject')),
+                ),
+                FilledButton(
+                  onPressed: _busy ? null : () => _review(requestId, true),
+                  child: Text(tr('موافقة', 'Approve')),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     if (_allowed) {
-      return KeyedSubtree(key: ValueKey(_user!.uid), child: widget.child);
+      return Stack(
+        key: ValueKey(_user!.uid),
+        children: [
+          Positioned.fill(child: widget.child),
+          if (_pending.isNotEmpty)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: SafeArea(child: _buildRequestCard()),
+            ),
+        ],
+      );
     }
 
     final status = _activation?['status'];
@@ -199,11 +328,18 @@ class _ActivationGateState extends State<ActivationGate> {
     } else if (_user == null) {
       message = tr('سجّل الدخول لتفعيل هذه النسخة.',
           'Sign in to activate this copy.');
+    } else if (_activation?['status'] != 'revoked' &&
+        _access?['status'] == 'pending') {
+      message = tr('بانتظار موافقة الهاتف الأم أو المالك (${_activation?['code']})',
+          'Waiting for the mother phone or owner (${_activation?['code']})');
+    } else if (_access?['status'] == 'rejected') {
+      message = tr('رفض الهاتف الأم طلب هذا الجهاز.',
+          'The mother phone rejected this device.');
     } else if (status == 'pending') {
       message = tr(
-          'بانتظار موافقة الهاتف الأم لهذا الطلب.',
-          'Waiting for mother device approval for this request.');
-    } else if (status == 'revoked' || status == 'rejected') {
+          'بانتظار موافقة المالك. أرسل له الرمز: ${_activation?['code']}',
+          'Waiting for owner approval. Send them this code: ${_activation?['code']}');
+    } else if (status == 'revoked') {
       message = tr('أوقف المالك تفعيل هذا الجهاز.',
           'The owner has revoked this device.');
     } else if (_ownerUid == null || !_activationChecked) {
@@ -229,7 +365,7 @@ class _ActivationGateState extends State<ActivationGate> {
                   child: Text(tr('الدخول بحساب Google', 'Sign in with Google')),
                 ),
               if (_user != null) ...[
-                if (_activationChecked && _activation == null)
+                if (_canRequest)
                   FilledButton(
                     onPressed: _busy ? null : _request,
                     child: Text(tr('إرسال طلب التفعيل', 'Request activation')),
@@ -256,7 +392,7 @@ class ActivationAdminScreen extends StatelessWidget {
   const ActivationAdminScreen({super.key});
 
   Future<void> _setStatus(
-    QueryDocumentSnapshot> doc,
+    QueryDocumentSnapshot<JsonMap> doc,
     String status,
   ) async {
     final db = FirebaseFirestore.instance;
@@ -280,19 +416,23 @@ class ActivationAdminScreen extends StatelessWidget {
 
   Future<void> _change(
     BuildContext context,
-    QueryDocumentSnapshot> doc,
+    QueryDocumentSnapshot<JsonMap> doc,
     String status,
   ) async {
+    var typed = '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(status == 'approved'
-            ? tr('اعتماد هذا الجهاز من الهاتف الأم؟',
-                'Approve this device from the mother phone?')
+            ? tr('أدخل الرمز الذي أبلغك به المستخدم',
+                'Enter the code the user gave you')
             : tr('إيقاف تفعيل هذا الجهاز؟', 'Revoke this device?')),
-        content: Text(
-          '${doc.data()['email'] ?? ''}\n${doc.data()['deviceId'] ?? ''}',
-        ),
+        content: status == 'approved'
+            ? TextField(
+                keyboardType: TextInputType.number,
+                onChanged: (v) => typed = v.trim(),
+              )
+            : null,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -307,6 +447,11 @@ class ActivationAdminScreen extends StatelessWidget {
     );
     if (confirmed != true || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
+    if (status == 'approved' && typed != doc.data()['code']) {
+      messenger.showSnackBar(SnackBar(
+          content: Text(tr('الرمز غير مطابق.', 'The code does not match.'))));
+      return;
+    }
     try {
       await _setStatus(doc, status);
     } catch (_) {
@@ -319,7 +464,7 @@ class ActivationAdminScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(tr('تفعيل الأجهزة', 'Device activations'))),
-      body: StreamBuilder<QuerySnapshot>>(
+      body: StreamBuilder<JsonQuery>(
         stream: FirebaseFirestore.instance
             .collection('device_activations')
             .orderBy('requestedAt', descending: true)
@@ -337,15 +482,21 @@ class ActivationAdminScreen extends StatelessWidget {
                   title: Text((doc.data()['email'] ?? '').toString()),
                   subtitle: Text(
                       '${doc.data()['deviceId']}\n${doc.data()['status']}'),
-                  trailing: doc.data()['status'] == 'approved'
-                      ? TextButton(
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      if (doc.data()['status'] != 'revoked')
+                        TextButton(
                           onPressed: () => _change(context, doc, 'revoked'),
                           child: Text(tr('إيقاف', 'Revoke')),
-                        )
-                      : FilledButton(
+                        ),
+                      if (doc.data()['status'] != 'approved')
+                        FilledButton(
                           onPressed: () => _change(context, doc, 'approved'),
                           child: Text(tr('اعتماد', 'Approve')),
                         ),
+                    ],
+                  ),
                 ),
             ],
           );
