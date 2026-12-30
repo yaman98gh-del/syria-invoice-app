@@ -156,52 +156,53 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Repair mangled Dart generics (temporary guard)
+      - name: Repair mangled Dart generics (root-cause guard)
         run: |
           set -euo pipefail
           python3 - << 'PY'
           import re
           from pathlib import Path
 
-          def patch_file(path: Path, rules, inspect_lines):
+          def dump_lines(path: Path, line_nos):
               if not path.exists():
-                  print(f"Missing {path}")
+                  print(f"MISSING: {path}")
                   return
-              text = path.read_text(encoding="utf-8")
-              orig = text
-              for pattern, repl in rules:
-                  text = re.sub(pattern, repl, text, flags=re.MULTILINE)
-              if text != orig:
-                  path.write_text(text, encoding="utf-8")
-                  print(f"Repaired {path}")
-              else:
-                  print(f"No regex match in {path}")
-                  lines = text.splitlines()
-                  for line_no in inspect_lines:
-                      idx = line_no - 1
-                      if 0 <= idx < len(lines):
-                          print(f"  L{line_no}: {lines[idx]}")
+              lines = path.read_text(encoding="utf-8").splitlines()
+              print(f"=== {path} ({len(lines)} lines) ===")
+              for n in line_nos:
+                  if 1 <= n <= len(lines):
+                      print(f"  {n}: {lines[n-1]}")
 
-          main_rules = [
-              (r"StreamSubscription<\s*DocumentSnapshot\s*>\s*>\s*\?", "StreamSubscription<DocumentSnapshot>>?"),
-              (r"StreamSubscription<\s*QuerySnapshot\s*>\s*>\s*\?", "StreamSubscription<QuerySnapshot>>?"),
-              (r"List\s*>\s*_pendingRequests\s*=\s*>\s*\[\s*\]", "List> _pendingRequests = >[]"),
-              (r"('\s*(?:invoices|movements)\s*'\s*:\s*const\s*)>\s*\[\s*\]", r"\1>[]"),
-              (r"\.whereType\s*<\s*>\s*\(\s*\)", ".whereType()"),
-              (r"\.whereType\s*\(\s*\)\s*\.map\s*\(", ".whereType().map("),
-          ]
+          main_path = Path("lib/main.dart")
+          svc_path = Path("lib/services/mother_device_service.dart")
 
-          service_rules = [
-              (r"List\s*>\s*requests", "List> requests"),
-              (r"final\s+list\s*=\s*<\s*>\s*\[\s*\]", "final list = >[]"),
-              (r"List\s*>\s*_extractMapList", "List> _extractMapList"),
-              (r"final\s+out\s*=\s*<\s*>\s*\[\s*\]", "final out = >[]"),
-              (r"Map\s*>\s*_extractMap", "Map<String, dynamic> _extractMap"),
-              (r"return\s*<\s*>\s*\{\s*\}", "return <String, dynamic>{}"),
-          ]
+          dump_lines(main_path, [157, 158, 159, 165, 175, 186, 187, 188, 263, 264, 265, 281, 352, 431, 432, 959, 1566])
+          dump_lines(svc_path, [38, 40, 49, 197, 198])
 
-          patch_file(Path("lib/main.dart"), main_rules, (432, 433, 960, 1567))
-          patch_file(Path("lib/services/mother_device_service.dart"), service_rules, (38, 40, 197))
+          if main_path.exists():
+              t = main_path.read_text(encoding="utf-8")
+              orig = t
+              t = re.sub(r"StreamSubscription<[^>]*>\s*>\s*\?\s*_teamSub\s*;", "StreamSubscription<DocumentSnapshot>>? _teamSub;", t)
+              t = re.sub(r"StreamSubscription<[^>]*>\s*>\s*\?\s*_requestsSub\s*;", "StreamSubscription<QuerySnapshot>>? _requestsSub;", t)
+              t = re.sub(r"List\s*>?\s*_pendingRequests\s*=\s*>?\s*\[\s*\]\s*;", "List> _pendingRequests = >[];", t)
+              t = re.sub(r"('\s*invoices\s*'\s*:\s*const\s*)>?\s*\[\s*\]", r"\1>[]", t)
+              t = re.sub(r"('\s*movements\s*'\s*:\s*const\s*)>?\s*\[\s*\]", r"\1>[]", t)
+              t = re.sub(r"\.whereType\s*(?:<[^>]*>)?\s*\(\s*\)", ".whereType()", t)
+              t = re.sub(r"\bas\s+List\s*(?:<[^>]*>)?(?=\s*[;,\)])", " as List<dynamic>", t)
+              if t != orig:
+                  main_path.write_text(t, encoding="utf-8")
+                  print("Patched lib/main.dart")
+
+          if svc_path.exists():
+              s = svc_path.read_text(encoding="utf-8")
+              orig_s = s
+              s = re.sub(r"void\s+Function\s*\(\s*List\s*>?\s*requests\s*\)", "void Function(List> requests)", s)
+              s = re.sub(r"final\s+list\s*=\s*>?\s*\[\s*\]\s*;", "final list = >[];", s)
+              s = re.sub(r"List\s*>?\s*_extractMapList\s*\(", "List> _extractMapList(", s)
+              s = re.sub(r"final\s+out\s*=\s*>?\s*\[\s*\]\s*;", "final out = >[];", s)
+              if s != orig_s:
+                  svc_path.write_text(s, encoding="utf-8")
+                  print("Patched lib/services/mother_device_service.dart")
           PY
 
       - name: Inspect Dart files before analyze
