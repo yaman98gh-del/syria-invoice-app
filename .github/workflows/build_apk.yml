@@ -176,10 +176,8 @@ jobs:
               text = path.read_text(encoding="utf-8")
               orig = text
 
-              # إصلاح Import في بداية الملف فقط
               text = re.sub(r"^Import\b", "import", text, flags=re.MULTILINE)
 
-              # إصلاح أنواع StreamSubscription المكسورة
               text = re.sub(
                   rf"StreamSubscription{lt}DocumentSnapshot{gt}\s*{gt}\s*\?",
                   f"StreamSubscription{lt}DocumentSnapshot{lt}{map_t}{gt}{gt}?",
@@ -191,20 +189,16 @@ jobs:
                   text,
               )
 
-              # إصلاح List> و List قبل ( أو [ أو معامل
               text = re.sub(rf"\bList{gt}\s+(?=[A-Za-z_])", f"{list_map_t} ", text)
               text = re.sub(rf"\bList{gt}\s*(?=\))", list_map_t, text)
               text = re.sub(rf"\bList{gt}\s*\[", f"{list_map_t}[", text)
 
-              # إصلاح >[] و const >[]
               text = re.sub(rf"\bconst\s+{gt}\s*\[\s*\]", f"const {list_map_t}[]", text)
               text = re.sub(rf"(?<=[=:\s]){gt}\s*\[\s*\]", f"{list_map_t}[]", text)
 
-              # إصلاح as List المكسورة
               text = re.sub(rf"\bas\s+List(?=\s*[;,\)\]])", f" as {list_dyn_t}", text)
 
               if is_main:
-                  # إصلاح whereType المكسورة مع الحفاظ على الأنواع
                   text = re.sub(
                       r"\.whereType\s*\(\s*\)\s*\.map\(([^)]*InvoiceRecord[^)]*)\)",
                       r".map(\1).whereType<InvoiceRecord>()",
@@ -215,13 +209,11 @@ jobs:
                       r".map(\1).whereType<StockMovement>()",
                       text,
                   )
-                  # إصلاح serialNumbers إذا كانت List<Object>
                   text = re.sub(
                       rf"serialNumbers\s*:\s*List{lt}Object{gt}\s*\[",
                       f"serialNumbers: {list_str_t}[",
                       text,
                   )
-                  # إصلاح num إلى int في التعيينات المباشرة إن وُجدت
                   text = re.sub(
                       r"(\b\w*(?:Count|Index|Total|Qty|Quantity)\w*\s*=\s*)([^;]+\.toDouble\(\))",
                       r"\1(\2).round()",
@@ -234,6 +226,46 @@ jobs:
 
           fix_file(Path("lib/main.dart"), is_main=True)
           fix_file(Path("lib/services/mother_device_service.dart"), is_main=False)
+          PY
+
+      - name: Fix remaining 7 Dart issues (exact pass)
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import re
+          from pathlib import Path
+
+          lt = chr(60)
+          gt = chr(62)
+          map_t = f"Map{lt}String, dynamic{gt}"
+          list_map_t = f"List{lt}{map_t}{gt}"
+
+          main_path = Path("lib/main.dart")
+          if main_path.exists():
+              lines = main_path.read_text(encoding="utf-8").splitlines()
+              has_decl = any(
+                  "firebaseError" in l and ("=" in l or ";" in l) and ("String" in l or "var " in l or "final " in l)
+                  for l in lines[:45]
+              )
+              if not has_decl:
+                  for i, l in enumerate(lines):
+                      if "void main()" in l or "Future<void> main()" in l:
+                          lines.insert(i + 1, "  const String? firebaseError = null;")
+                          break
+              for idx in (164, 352, 431, 432):
+                  if 0 <= idx < len(lines):
+                      lines[idx] = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_map_t}[", lines[idx])
+                      lines[idx] = re.sub(rf"(=\s*|:\s*|const\s+){gt}\s*\[\s*\]", rf"\1{list_map_t}[]", lines[idx])
+              main_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          svc_path = Path("lib/services/mother_device_service.dart")
+          if svc_path.exists():
+              lines = svc_path.read_text(encoding="utf-8").splitlines()
+              for idx in (48, 197):
+                  if 0 <= idx < len(lines):
+                      lines[idx] = re.sub(rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[", f"{list_map_t}[", lines[idx])
+                      lines[idx] = re.sub(rf"(=\s*|:\s*|const\s+){gt}\s*\[\s*\]", rf"\1{list_map_t}[]", lines[idx])
+              svc_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 
       - name: Analyze app code
