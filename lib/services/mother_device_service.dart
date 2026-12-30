@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'pin_hasher.dart';
+
 enum MotherLockStatus { inactive, activeHere, lockedElsewhere }
 
 class MotherLockInfo {
@@ -33,6 +35,9 @@ class MotherLockException extends StateError {
 class MotherDeviceService {
   static const String _primaryFilesDir = '/data/data/com.team.app/files';
   static const String _idFileName = 'taim_device_id.txt';
+
+  static const int maxPinAttempts = 5;
+  static const Duration pinLockout = Duration(minutes: 15);
 
   final FirebaseFirestore _db;
   String _deviceId = '';
@@ -149,6 +154,7 @@ class MotherDeviceService {
     required User user,
     required String vaultId,
     required bool enable,
+    String? pin,
   }) async {
     final devId = await getOrCreateDeviceId();
     if (enable && !_persisted) {
@@ -157,7 +163,15 @@ class MotherDeviceService {
         'تعذّر حفظ معرّف الجهاز، لذلك لم يتم تفعيل الهاتف الأم.',
       );
     }
+    if (enable && !PinHasher.isValid(pin ?? '')) {
+      throw MotherLockException(
+        'INVALID_PIN',
+        'رمز الحماية يجب أن يكون من 6 إلى 12 رقماً.',
+      );
+    }
     final ref = _vaultRef(vaultId);
+    final salt = enable ? PinHasher.newSalt() : '';
+    final pinHash = enable ? PinHasher.hash(pin!, salt) : '';
 
     final rejection = await _db.runTransaction<String>((tx) async {
       final snap = await tx.get(ref);
@@ -177,6 +191,10 @@ class MotherDeviceService {
           'ownerUid': user.uid,
           'ownerEmail': user.email ?? '',
           'motherDeviceId': enable ? devId : '',
+          if (enable) 'unlockPinHash': pinHash,
+          if (enable) 'unlockPinSalt': salt,
+          if (enable) 'pinFailedCount': 0,
+          if (enable) 'pinLockedUntil': 0,
           'updatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
@@ -202,18 +220,50 @@ class MotherDeviceService {
         : 'تم إلغاء قفل الهاتف الأم.';
   }
 
+  Future<bool> hasUnlockPin({required String vaultId}) async {
+    final snap = await _vaultRef(vaultId).get(
+      const GetOptions(source: Source.server),
+    );
+    final data = snap.data() ?? <String, dynamic>{};
+    return _readString(data, 'unlockPinHash').isNotEmpty;
+  }
+
   Future<String> forceUnlock({
     required User user,
     required String vaultId,
+    String pin = '',
   }) async {
     final ref = _vaultRef(vaultId);
 
-    final allowed = await _db.runTransaction<bool>((tx) async {
+    final outcome = await _db.runTransaction<String>((tx) async {
       final snap = await tx.get(ref);
       final data = snap.data() ?? <String, dynamic>{};
       final ownerUid = _readString(data, 'ownerUid');
 
-      if (ownerUid.isNotEmpty && ownerUid != user.uid) return false;
+      if (ownerUid.isNotEmpty && ownerUid != user.uid) {
+        return 'NOT_OWNER_ACCOUNT';
+      }
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final lockedUntil = (data['pinLockedUntil'] as num?)?.toInt() ?? 0;
+      if (now < lockedUntil) return 'TOO_MANY_ATTEMPTS';
+
+      final storedHash = _readString(data, 'unlockPinHash');
+      final salt = _readString(data, 'unlockPinSalt');
+      if (storedHash.isNotEmpty && PinHasher.hash(pin, salt) != storedHash) {
+        final failed = ((data['pinFailedCount'] as num?)?.toInt() ?? 0) + 1;
+        final block = failed >= maxPinAttempts;
+        tx.set(
+          ref,
+          <String, dynamic>{
+            'pinFailedCount': block ? 0 : failed,
+            'pinLockedUntil':
+                block ? now + pinLockout.inMilliseconds : 0,
+          },
+          SetOptions(merge: true),
+        );
+        return block ? 'TOO_MANY_ATTEMPTS' : 'WRONG_PIN';
+      }
 
       tx.set(
         ref,
@@ -221,21 +271,32 @@ class MotherDeviceService {
           'ownerUid': user.uid,
           'ownerEmail': user.email ?? '',
           'motherDeviceId': '',
+          'pinFailedCount': 0,
+          'pinLockedUntil': 0,
           'updatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
       );
-      return true;
+      return '';
     });
 
-    if (!allowed) {
+    if (outcome == 'NOT_OWNER_ACCOUNT') {
       throw MotherLockException(
-        'NOT_OWNER_ACCOUNT',
+        outcome,
         'رُفض فك القفل: سجّل الدخول بحساب مالك الهاتف الأم.',
       );
     }
+    if (outcome == 'WRONG_PIN') {
+      throw MotherLockException(outcome, 'رمز الحماية غير صحيح.');
+    }
+    if (outcome == 'TOO_MANY_ATTEMPTS') {
+      throw MotherLockException(
+        outcome,
+        'محاولات خاطئة كثيرة. أعد المحاولة بعد 15 دقيقة.',
+      );
+    }
 
-    return 'تم فك قفل الهاتف الأم إدارياً. يمكنك الآن تفعيل جهاز جديد.';
+    return 'تم فك قفل الهاتف الأم إدارياً.';
   }
 
   Future<void> submitChangeRequest({
