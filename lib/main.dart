@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:app/models/erp_models.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -42,85 +43,43 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
+      home: TeamHomeScreen(firebaseInitError: firebaseError),
     );
   }
-}
-
-class ProductItem {
-  String id;
-  String code;
-  String name;
-  int qty;
-  double priceNewSyp;
-  String? imagePath;
-
-  ProductItem({
-    required this.id,
-    required this.code,
-    required this.name,
-    required this.qty,
-    required this.priceNewSyp,
-    this.imagePath,
-  });
-
-  double get totalNewSyp => qty * priceNewSyp;
-
-  Map<String, dynamic> toMap() => {
-        'id': id,
-        'code': code,
-        'name': name,
-        'qty': qty,
-        'priceNewSyp': priceNewSyp,
-        'imagePath': imagePath,
-      };
-
-  factory ProductItem.fromMap(Map<String, dynamic> map) => ProductItem(
-        id: (map['id'] ?? '').toString(),
-        code: (map['code'] ?? '').toString(),
-        name: (map['name'] ?? '').toString(),
-        qty: (map['qty'] as num?)?.toInt() ?? 0,
-        priceNewSyp: (map['priceNewSyp'] as num?)?.toDouble() ?? 0.0,
-        imagePath: map['imagePath']?.toString(),
-      );
-}
-
-class SaleEntry {
-  final String warehouseId;
-  final String itemCode;
-  final String itemName;
-  final int qtySold;
-  final double unitPriceNewSyp;
-  final DateTime timestamp;
-  final String? proofImagePath;
-  final String? soldByEmail;
-
-  SaleEntry({
-    required this.warehouseId,
-    required this.itemCode,
-    required this.itemName,
-    required this.qtySold,
-    required this.unitPriceNewSyp,
-    required this.timestamp,
-    this.proofImagePath,
-    this.soldByEmail,
-  });
-
-  double get totalNewSyp => qtySold * unitPriceNewSyp;
 }
 
 class WarehouseStore {
   final String id;
   String name;
   String branch;
+  BusinessVertical vertical;
+  String phone;
+  String address;
+  String invoiceFooterNote;
   final List<ProductItem> items;
 
   WarehouseStore({
     required this.id,
     required this.name,
     required this.branch,
+    this.vertical = BusinessVertical.general,
+    this.phone = '',
+    this.address = '',
+    this.invoiceFooterNote = 'شكراً لتعاملكم معنا',
     required this.items,
   });
+
+  BusinessTemplate get template => BusinessTemplate.forVertical(vertical);
+
+  WarehouseProfile toProfile() => WarehouseProfile(
+        id: id,
+        name: name,
+        branchName: branch,
+        vertical: vertical,
+        phone: phone,
+        address: address,
+        invoiceFooterNote: invoiceFooterNote,
+      );
 }
 
 class TeamHomeScreen extends StatefulWidget {
@@ -136,6 +95,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final GoogleSignIn _googleSignIn = GoogleSignIn();
 
   int _selectedTab = 0;
+  int _reportPeriodIndex = 0; // 0: يومي، 1: أسبوعي، 2: شهري
   bool showInNewSyp = true;
   bool isMotherDevice = true;
   double usdToNewSypRate = 141.5;
@@ -157,26 +117,37 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       id: 'w1',
       name: 'المخزن الرئيسي',
       branch: 'الفرع الرئيسي',
+      vertical: BusinessVertical.general,
       items: [
         ProductItem(
           id: 'p1',
+          warehouseId: 'w1',
           code: '1',
           name: 'وصلات',
-          qty: 50,
-          priceNewSyp: 715.0,
+          unit: UnitType.piece,
+          quantity: 50,
+          costPrice: 500.0,
+          sellPrice: 715.0,
         ),
         ProductItem(
           id: 'p2',
-          code: '1',
+          warehouseId: 'w1',
+          code: '2',
           name: 'كفر',
-          qty: 0,
-          priceNewSyp: 0.0,
+          unit: UnitType.piece,
+          quantity: 0,
+          costPrice: 0.0,
+          sellPrice: 0.0,
         ),
       ],
     ),
   ];
   int activeWarehouseIndex = 0;
-  final List<SaleEntry> sales = [];
+
+  final List<InvoiceRecord> invoices = [];
+  final List<StockMovement> movements = [];
+  final List<InvoiceLine> _cartLines = [];
+  int _nextInvoiceNumber = 1001;
 
   WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
 
@@ -296,26 +267,69 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       final data = doc.data();
       if (data == null || !mounted) return;
       final rawWarehouses = data['warehouses'] as List<dynamic>?;
-      if (rawWarehouses == null || rawWarehouses.isEmpty) return;
-
-      final parsed = rawWarehouses.map((entry) {
-        final wMap = Map<String, dynamic>.from(entry as Map);
-        final rawItems = (wMap['items'] as List<dynamic>? ?? []);
-        return WarehouseStore(
-          id: (wMap['id'] ?? 'w').toString(),
-          name: (wMap['name'] ?? 'مخزن').toString(),
-          branch: (wMap['branch'] ?? '').toString(),
-          items: rawItems
-              .map((i) => ProductItem.fromMap(Map<String, dynamic>.from(i as Map)))
-              .toList(),
-        );
-      }).toList();
+      final rawInvoices = data['invoices'] as List<dynamic>?;
+      final rawMovements = data['movements'] as List<dynamic>?;
 
       setState(() {
-        warehouses
-          ..clear()
-          ..addAll(parsed);
-        if (activeWarehouseIndex >= warehouses.length) activeWarehouseIndex = 0;
+        if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
+          final parsed = rawWarehouses.map((entry) {
+            final wMap = Map<String, dynamic>.from(entry as Map);
+            final wId = (wMap['id'] ?? 'w').toString();
+            final rawItems = (wMap['items'] as List<dynamic>? ?? []);
+            return WarehouseStore(
+              id: wId,
+              name: (wMap['name'] ?? 'مخزن').toString(),
+              branch: (wMap['branch'] ?? '').toString(),
+              vertical: BusinessVertical.fromId(wMap['vertical']?.toString()),
+              phone: (wMap['phone'] ?? '').toString(),
+              address: (wMap['address'] ?? '').toString(),
+              invoiceFooterNote:
+                  (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
+              items: rawItems.map((i) {
+                final itemMap = Map<String, dynamic>.from(i as Map);
+                if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
+                  itemMap['sellPrice'] = itemMap['priceNewSyp'];
+                }
+                if (itemMap['quantity'] == null && itemMap['qty'] != null) {
+                  itemMap['quantity'] = itemMap['qty'];
+                }
+                if (itemMap['imageUrl'] == null && itemMap['imagePath'] != null) {
+                  itemMap['imageUrl'] = itemMap['imagePath'];
+                }
+                return ProductItem.fromMap(itemMap, defaultWarehouseId: wId);
+              }).toList(),
+            );
+          }).toList();
+
+          warehouses
+            ..clear()
+            ..addAll(parsed);
+          if (activeWarehouseIndex >= warehouses.length) {
+            activeWarehouseIndex = 0;
+          }
+        }
+
+        if (rawInvoices != null) {
+          invoices
+            ..clear()
+            ..addAll(rawInvoices.map(
+              (e) => InvoiceRecord.fromMap(Map<String, dynamic>.from(e as Map)),
+            ));
+          final maxNum = invoices.fold<int>(
+            1000,
+            (prev, inv) => inv.invoiceNumber > prev ? inv.invoiceNumber : prev,
+          );
+          _nextInvoiceNumber = maxNum + 1;
+        }
+
+        if (rawMovements != null) {
+          movements
+            ..clear()
+            ..addAll(rawMovements.map(
+              (e) => StockMovement.fromMap(Map<String, dynamic>.from(e as Map)),
+            ));
+        }
+
         syncStatus = 'تمت المزامنة مع الفريق ($teamId)';
       });
     });
@@ -333,12 +347,24 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               'id': w.id,
               'name': w.name,
               'branch': w.branch,
-              'items': w.items.map((p) => p.toMap()).toList(),
+              'vertical': w.vertical.id,
+              'phone': w.phone,
+              'address': w.address,
+              'invoiceFooterNote': w.invoiceFooterNote,
+              'items': w.items.map((p) {
+                final m = p.toMap();
+                m['qty'] = p.quantity.round();
+                m['priceNewSyp'] = p.sellPrice;
+                m['imagePath'] = p.imageUrl;
+                return m;
+              }).toList(),
             })
         .toList();
 
     await FirebaseFirestore.instance.collection('teams').doc(teamId).set({
       'warehouses': payload,
+      'invoices': invoices.take(200).map((e) => e.toMap()).toList(),
+      'movements': movements.take(400).map((e) => e.toMap()).toList(),
       'members': FieldValue.arrayUnion([user.uid]),
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
@@ -459,61 +485,445 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     return r'$' + usd.toStringAsFixed(2);
   }
 
+  String _formatQty(ProductItem item) {
+    final q = item.unit.allowFractions
+        ? item.quantity.toStringAsFixed(2)
+        : item.quantity.toStringAsFixed(0);
+    return '$q ${item.unit.label}';
+  }
+
   double get currentStockValueNewSyp =>
-      currentWarehouse.items.fold(0.0, (sum, p) => sum + p.totalNewSyp);
+      currentWarehouse.items.fold(0.0, (sum, p) => sum + p.totalSellValue);
+
+  void _recordMovement({
+    required ProductItem item,
+    required StockMovementType type,
+    required double delta,
+    String? targetWarehouseId,
+    String? invoiceId,
+    String? serialNumber,
+    String note = '',
+  }) {
+    movements.add(StockMovement(
+      id: 'm_${DateTime.now().microsecondsSinceEpoch}',
+      itemId: item.id,
+      itemName: item.name,
+      warehouseId: currentWarehouse.id,
+      targetWarehouseId: targetWarehouseId,
+      type: type,
+      quantityDelta: delta,
+      unitCost: item.costPrice,
+      unitPrice: item.sellPrice,
+      invoiceId: invoiceId,
+      serialNumber: serialNumber,
+      note: note,
+      createdAt: DateTime.now(),
+    ));
+  }
+
+  void _addToCartDialog(ProductItem item) {
+    final template = currentWarehouse.template;
+    final qtyCtrl = TextEditingController(
+      text: item.unit.allowFractions ? '0.5' : '1',
+    );
+    final serialCtrl = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('إضافة إلى الفاتورة: ${item.name}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('المتوفر: ${_formatQty(item)} • السعر: ${formatMoney(item.sellPrice)}'),
+            const SizedBox(height: 10),
+            TextField(
+              controller: qtyCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'الكمية (${item.unit.label})',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            if (template.requireSerialPerUnit) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: serialCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'IMEI / الرقم التسلسلي (اختياري)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () {
+              final qty = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+              if (qty <= 0 || qty > item.quantity) {
+                _showSnack('أدخل كمية صحيحة لا تتجاوز المتوفر.');
+                return;
+              }
+              setState(() {
+                _cartLines.add(InvoiceLine(
+                  itemId: item.id,
+                  itemName: item.name,
+                  code: item.code,
+                  unit: item.unit,
+                  quantity: qty,
+                  unitCost: item.costPrice,
+                  unitPrice: item.sellPrice,
+                  serialNumber: serialCtrl.text.trim().isEmpty
+                      ? null
+                      : serialCtrl.text.trim(),
+                ));
+              });
+              Navigator.pop(ctx);
+              _showSnack('تمت إضافة "${item.name}" إلى الفاتورة (${_cartLines.length} سطر).');
+            },
+            child: const Text('إضافة للفاتورة'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openCartCheckoutSheet() {
+    if (_cartLines.isEmpty) {
+      _showSnack('سلة الفاتورة فارغة.');
+      return;
+    }
+    final customerCtrl = TextEditingController(text: 'زبون نقدي');
+    final phoneCtrl = TextEditingController();
+    final discountCtrl = TextEditingController(text: '0');
+    final notesCtrl = TextEditingController();
+    PaymentMethod paymentMethod = PaymentMethod.cash;
+    final subtotal = _cartLines.fold(0.0, (s, l) => s + l.lineTotal);
+    final paidCtrl = TextEditingController(text: subtotal.toStringAsFixed(1));
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final discount = double.tryParse(discountCtrl.text.trim()) ?? 0;
+          final grandTotal = (subtotal - discount).clamp(0.0, double.infinity);
+
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+              left: 16,
+              right: 16,
+              top: 16,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'إصدار فاتورة مبيع (${_cartLines.length} أصناف)',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  ..._cartLines.map(
+                    (l) => ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('${l.itemName} × ${l.quantity} ${l.unit.label}'),
+                      subtitle: l.serialNumber == null
+                          ? null
+                          : Text('S/N: ${l.serialNumber}'),
+                      trailing: Text(formatMoney(l.lineTotal)),
+                    ),
+                  ),
+                  const Divider(),
+                  TextField(
+                    controller: customerCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'اسم الزبون',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'هاتف الزبون (اختياري)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<PaymentMethod>(
+                    initialValue: paymentMethod,
+                    decoration: const InputDecoration(
+                      labelText: 'طريقة الدفع',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: PaymentMethod.values
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m.label)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v == null) return;
+                      setModalState(() {
+                        paymentMethod = v;
+                        if (v == PaymentMethod.credit) {
+                          paidCtrl.text = '0';
+                        } else {
+                          paidCtrl.text = grandTotal.toStringAsFixed(1);
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: discountCtrl,
+                          keyboardType:
+                              const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(
+                            labelText: 'الخصم',
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (_) => setModalState(() {}),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: paidCtrl,
+                          keyboardType:
+                              const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(
+                            labelText: 'المدفوع',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: notesCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'ملاحظات الفاتورة',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'الإجمالي النهائي: ${formatMoney(grandTotal)}',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final paid = double.tryParse(paidCtrl.text.trim()) ?? 0;
+                      final invId = 'inv_${DateTime.now().millisecondsSinceEpoch}';
+                      final invNumber = _nextInvoiceNumber++;
+
+                      // التحقق من توفر الكميات وخصمها
+                      for (final line in _cartLines) {
+                        final idx = currentWarehouse.items
+                            .indexWhere((p) => p.id == line.itemId);
+                        if (idx == -1 ||
+                            currentWarehouse.items[idx].quantity < line.quantity) {
+                          _showSnack('الكمية غير كافية للصنف: ${line.itemName}');
+                          return;
+                        }
+                      }
+
+                      final record = InvoiceRecord(
+                        id: invId,
+                        invoiceNumber: invNumber,
+                        warehouseId: currentWarehouse.id,
+                        warehouseName: currentWarehouse.name,
+                        kind: InvoiceKind.sale,
+                        paymentMethod: paymentMethod,
+                        customerOrSupplierName: customerCtrl.text.trim().isEmpty
+                            ? 'زبون نقدي'
+                            : customerCtrl.text.trim(),
+                        customerPhone: phoneCtrl.text.trim(),
+                        currencyLabel: showInNewSyp ? 'ل.س جديدة' : 'USD',
+                        exchangeRate: usdToNewSypRate,
+                        lines: List<InvoiceLine>.from(_cartLines),
+                        discount: discount,
+                        paidAmount: paid,
+                        notes: notesCtrl.text.trim(),
+                        createdAt: DateTime.now(),
+                      );
+
+                      setState(() {
+                        for (final line in _cartLines) {
+                          final item = currentWarehouse.items
+                              .firstWhere((p) => p.id == line.itemId);
+                          final updatedQty =
+                              (item.quantity - line.quantity).clamp(0.0, double.infinity);
+                          final itemIdx = currentWarehouse.items
+                              .indexWhere((p) => p.id == line.itemId);
+                          currentWarehouse.items[itemIdx] =
+                              item.copyWith(quantity: updatedQty);
+                          _recordMovement(
+                            item: item,
+                            type: StockMovementType.saleOut,
+                            delta: -line.quantity,
+                            invoiceId: invId,
+                            serialNumber: line.serialNumber,
+                            note: 'فاتورة #$invNumber',
+                          );
+                        }
+                        invoices.add(record);
+                        _cartLines.clear();
+                      });
+
+                      await _syncWarehousesToCloud();
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      _showInvoicePreviewDialog(record);
+                    },
+                    icon: const Icon(Icons.receipt_long),
+                    label: const Text('اعتماد الفاتورة وتخريج المخزون'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _showInvoicePreviewDialog(InvoiceRecord inv) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('فاتورة #${inv.invoiceNumber} • ${inv.warehouseName}'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('الزبون: ${inv.customerOrSupplierName}'),
+              if (inv.customerPhone.isNotEmpty) Text('الهاتف: ${inv.customerPhone}'),
+              Text('الدفع: ${inv.paymentMethod.label}'),
+              Text(
+                'التاريخ: ${inv.createdAt.year}-${inv.createdAt.month.toString().padLeft(2, '0')}-${inv.createdAt.day.toString().padLeft(2, '0')}',
+              ),
+              const Divider(),
+              ...inv.lines.map(
+                (l) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(child: Text('${l.itemName} × ${l.quantity}')),
+                      Text(formatMoney(l.lineTotal)),
+                    ],
+                  ),
+                ),
+              ),
+              const Divider(),
+              Text('المجموع: ${formatMoney(inv.subtotal)}'),
+              if (inv.discount > 0) Text('الخصم: ${formatMoney(inv.discount)}'),
+              Text(
+                'الإجمالي النهائي: ${formatMoney(inv.grandTotal)}',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Text('المدفوع: ${formatMoney(inv.paidAmount)}'),
+              if (inv.remainingDebt > 0)
+                Text(
+                  'المتبقي (ذمم): ${formatMoney(inv.remainingDebt)}',
+                  style: TextStyle(color: Colors.red.shade700),
+                ),
+              if (inv.notes.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('ملاحظات: ${inv.notes}'),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق')),
+        ],
+      ),
+    );
+  }
 
   void _addWarehouseDialog() {
     final nameCtrl = TextEditingController();
     final branchCtrl = TextEditingController(text: _branchCtrl.text);
+    BusinessVertical selectedVertical = BusinessVertical.general;
+
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('إضافة مخزن / متجر جديد'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'اسم المخزن',
-                border: OutlineInputBorder(),
-              ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('إضافة مخزن / متجر جديد'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم المخزن',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: branchCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'الفرع',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<BusinessVertical>(
+                  initialValue: selectedVertical,
+                  decoration: const InputDecoration(
+                    labelText: 'قالب المهنة / النشاط',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: BusinessVertical.values
+                      .map((v) => DropdownMenuItem(value: v, child: Text(v.label)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => selectedVertical = v);
+                  },
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: branchCtrl,
-              decoration: const InputDecoration(
-                labelText: 'الفرع',
-                border: OutlineInputBorder(),
-              ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty) return;
+                setState(() {
+                  warehouses.add(WarehouseStore(
+                    id: 'w_${DateTime.now().millisecondsSinceEpoch}',
+                    name: nameCtrl.text.trim(),
+                    branch: branchCtrl.text.trim().isEmpty
+                        ? _branchCtrl.text
+                        : branchCtrl.text.trim(),
+                    vertical: selectedVertical,
+                    items: [],
+                  ));
+                  activeWarehouseIndex = warehouses.length - 1;
+                });
+                await _syncWarehousesToCloud();
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('حفظ'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              if (nameCtrl.text.trim().isEmpty) return;
-              setState(() {
-                warehouses.add(WarehouseStore(
-                  id: 'w_${DateTime.now().millisecondsSinceEpoch}',
-                  name: nameCtrl.text.trim(),
-                  branch: branchCtrl.text.trim().isEmpty
-                      ? _branchCtrl.text
-                      : branchCtrl.text.trim(),
-                  items: [],
-                ));
-                activeWarehouseIndex = warehouses.length - 1;
-              });
-              await _syncWarehousesToCloud();
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('حفظ'),
-          ),
-        ],
       ),
     );
   }
@@ -525,10 +935,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         title: const Text('حذف الصنف'),
         content: Text('هل تريد حذف "${item.name}" نهائياً من هذا المخزن؟'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('إلغاء'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () => Navigator.pop(ctx, true),
@@ -546,12 +953,24 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _editProductDialog(ProductItem item) {
+    final template = currentWarehouse.template;
     final codeCtrl = TextEditingController(text: item.code);
     final nameCtrl = TextEditingController(text: item.name);
-    final qtyCtrl = TextEditingController(text: '${item.qty}');
-    final priceCtrl =
-        TextEditingController(text: item.priceNewSyp.toStringAsFixed(1));
+    final qtyCtrl = TextEditingController(
+      text: item.unit.allowFractions
+          ? item.quantity.toStringAsFixed(2)
+          : item.quantity.toStringAsFixed(0),
+    );
+    final costCtrl = TextEditingController(text: item.costPrice.toStringAsFixed(1));
+    final priceCtrl = TextEditingController(text: item.sellPrice.toStringAsFixed(1));
+    final serialCtrl = TextEditingController(text: item.serialNumbers.join(', '));
+    UnitType unit = item.unit;
     String? pickedImagePath = item.imagePath;
+
+    final attrCtrls = {
+      for (final f in template.extraFields)
+        f.key: TextEditingController(text: item.attributes[f.key] ?? ''),
+    };
 
     showModalBottomSheet(
       context: context,
@@ -564,95 +983,166 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             right: 16,
             top: 16,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'تعديل صنف: ${item.name}',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final path = await _captureOrPickImage(ctx);
-                  if (path != null) setModalState(() => pickedImagePath = path);
-                },
-                icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  pickedImagePath == null
-                      ? 'تصوير / اختيار صورة'
-                      : 'تم إرفاق صورة',
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'تعديل صنف: ${item.name}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'اسم الصنف',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final path = await _captureOrPickImage(ctx);
+                    if (path != null) setModalState(() => pickedImagePath = path);
+                  },
+                  icon: const Icon(Icons.camera_alt),
+                  label: Text(
+                    pickedImagePath == null ? 'تصوير / اختيار صورة' : 'تم إرفاق صورة',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: codeCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'الكود',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم الصنف',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: qtyCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'الكمية الإجمالية',
-                        border: OutlineInputBorder(),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: codeCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'الكود',
+                          border: OutlineInputBorder(),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: priceCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'سعر القطعة (ل.س جديدة)',
-                        border: OutlineInputBorder(),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<UnitType>(
+                        initialValue: unit,
+                        decoration: const InputDecoration(
+                          labelText: 'الوحدة',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: template.allowedUnits
+                            .map((u) => DropdownMenuItem(value: u, child: Text(u.label)))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setModalState(() => unit = v);
+                        },
                       ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: qtyCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'الكمية',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: costCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'سعر الكلفة',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: priceCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'سعر المبيع',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (template.requireSerialPerUnit) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: serialCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'الأرقام التسلسلية / IMEI (مفصولة بفاصلة)',
+                      border: OutlineInputBorder(),
                     ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () async {
-                  final qty = int.tryParse(qtyCtrl.text.trim()) ?? -1;
-                  final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
-                  if (nameCtrl.text.trim().isEmpty || qty < 0 || price < 0) {
-                    _showSnack('تحقق من الاسم والكمية والسعر.');
-                    return;
-                  }
-                  setState(() {
-                    item.name = nameCtrl.text.trim();
-                    item.code = codeCtrl.text.trim().isEmpty
-                        ? item.code
-                        : codeCtrl.text.trim();
-                    item.qty = qty;
-                    item.priceNewSyp = price;
-                    item.imagePath = pickedImagePath;
-                  });
-                  await _syncWarehousesToCloud();
-                  if (ctx.mounted) Navigator.pop(ctx);
-                },
-                child: const Text('حفظ التعديلات'),
-              ),
-            ],
+                for (final f in template.extraFields) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: attrCtrls[f.key],
+                    decoration: InputDecoration(
+                      labelText: f.label,
+                      hintText: f.hint,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () async {
+                    final qty = double.tryParse(qtyCtrl.text.trim()) ?? -1;
+                    final cost = double.tryParse(costCtrl.text.trim()) ?? 0;
+                    final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
+                    if (nameCtrl.text.trim().isEmpty || qty < 0 || price < 0) {
+                      _showSnack('تحقق من الاسم والكمية والسعر.');
+                      return;
+                    }
+                    final attrs = <String, String>{};
+                    for (final entry in attrCtrls.entries) {
+                      final val = entry.value.text.trim();
+                      if (val.isNotEmpty) attrs[entry.key] = val;
+                    }
+                    final serials = serialCtrl.text
+                        .split(',')
+                        .map((s) => s.trim())
+                        .where((s) => s.isNotEmpty)
+                        .toList();
+
+                    setState(() {
+                      final idx = currentWarehouse.items.indexWhere((p) => p.id == item.id);
+                      if (idx != -1) {
+                        currentWarehouse.items[idx] = item.copyWith(
+                          name: nameCtrl.text.trim(),
+                          code: codeCtrl.text.trim().isEmpty ? item.code : codeCtrl.text.trim(),
+                          unit: unit,
+                          quantity: qty,
+                          costPrice: cost,
+                          sellPrice: price,
+                          imageUrl: pickedImagePath,
+                          serialNumbers: serials,
+                          attributes: attrs,
+                        );
+                      }
+                    });
+                    await _syncWarehousesToCloud();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('حفظ التعديلات'),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -662,14 +1152,28 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void _addOrRestockDialog({ProductItem? existing}) {
     final target = existing;
     final isRestock = target != null;
+    final template = currentWarehouse.template;
     final nextCode = '${currentWarehouse.items.length + 1}';
+
     final codeCtrl = TextEditingController(text: target?.code ?? nextCode);
     final nameCtrl = TextEditingController(text: target?.name ?? '');
-    final qtyCtrl = TextEditingController(text: isRestock ? '10' : '50');
-    final priceCtrl = TextEditingController(
-      text: target != null ? target.priceNewSyp.toStringAsFixed(1) : '',
+    final qtyCtrl = TextEditingController(
+      text: isRestock ? (target.unit.allowFractions ? '1.0' : '10') : '50',
     );
-    String? pickedImagePath = target?.imagePath;
+    final costCtrl = TextEditingController(
+      text: target != null ? target.costPrice.toStringAsFixed(1) : '0',
+    );
+    final priceCtrl = TextEditingController(
+      text: target != null ? target.sellPrice.toStringAsFixed(1) : '',
+    );
+    final serialCtrl = TextEditingController();
+    UnitType unit = target?.unit ?? template.defaultUnit;
+    String? pickedImagePath = target?.imageUrl;
+
+    final attrCtrls = {
+      for (final f in template.extraFields)
+        f.key: TextEditingController(text: target?.attributes[f.key] ?? ''),
+    };
 
     showModalBottomSheet(
       context: context,
@@ -682,178 +1186,202 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             right: 16,
             top: 16,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                isRestock ? 'زيادة مخزون: ${target.name}' : 'إضافة صنف جديد',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final path = await _captureOrPickImage(ctx);
-                  if (path != null) setModalState(() => pickedImagePath = path);
-                },
-                icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  pickedImagePath == null
-                      ? 'تصوير / اختيار صورة'
-                      : 'تم إرفاق صورة',
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  isRestock
+                      ? 'إدخال / زيادة مخزون: ${target.name}'
+                      : 'إضافة صنف جديد (${template.vertical.label})',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
-              ),
-              const SizedBox(height: 10),
-              if (!isRestock) ...[
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'اسم الصنف',
-                    border: OutlineInputBorder(),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final path = await _captureOrPickImage(ctx);
+                    if (path != null) setModalState(() => pickedImagePath = path);
+                  },
+                  icon: const Icon(Icons.camera_alt),
+                  label: Text(
+                    pickedImagePath == null ? 'تصوير / اختيار صورة' : 'تم إرفاق صورة',
                   ),
                 ),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: codeCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'الكود',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: qtyCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: isRestock ? 'الزيادة (+)' : 'العدد',
-                        border: const OutlineInputBorder(),
-                      ),
+                if (!isRestock) ...[
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'اسم الصنف',
+                      border: OutlineInputBorder(),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: priceCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'سعر القطعة (ل.س جديدة)',
-                        border: OutlineInputBorder(),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: codeCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'الكود / الباركود',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<UnitType>(
+                          initialValue: unit,
+                          decoration: const InputDecoration(
+                            labelText: 'الوحدة',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: template.allowedUnits
+                              .map((u) => DropdownMenuItem(value: u, child: Text(u.label)))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setModalState(() => unit = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: qtyCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: InputDecoration(
+                          labelText: isRestock ? 'الكمية المضافة (+)' : 'الكمية',
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: costCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'سعر الكلفة',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: priceCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'سعر المبيع',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (template.requireSerialPerUnit) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: serialCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'IMEI / الرقم التسلسلي (اختياري)',
+                      border: OutlineInputBorder(),
                     ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () async {
-                  final qty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
-                  final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
-                  if (qty <= 0) return;
-                  setState(() {
-                    if (target != null) {
-                      target.qty += qty;
-                      if (price >= 0) target.priceNewSyp = price;
-                      if (pickedImagePath != null) {
-                        target.imagePath = pickedImagePath;
-                      }
-                    } else {
-                      if (nameCtrl.text.trim().isEmpty || price < 0) return;
-                      currentWarehouse.items.add(ProductItem(
-                        id: 'p_${DateTime.now().millisecondsSinceEpoch}',
-                        code: codeCtrl.text.trim().isEmpty
-                            ? nextCode
-                            : codeCtrl.text.trim(),
-                        name: nameCtrl.text.trim(),
-                        qty: qty,
-                        priceNewSyp: price,
-                        imagePath: pickedImagePath,
-                      ));
-                    }
-                  });
-                  await _syncWarehousesToCloud();
-                  if (ctx.mounted) Navigator.pop(ctx);
-                },
-                child: Text(isRestock ? 'تأكيد الزيادة' : 'إضافة'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+                if (!isRestock)
+                  for (final f in template.extraFields) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: attrCtrls[f.key],
+                      decoration: InputDecoration(
+                        labelText: f.label,
+                        hintText: f.hint,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () async {
+                    final qty = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                    final cost = double.tryParse(costCtrl.text.trim()) ?? 0;
+                    final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
+                    if (qty <= 0) return;
 
-  void _sellDialog(ProductItem item) {
-    final qtyCtrl = TextEditingController(text: '1');
-    String? saleProofPath;
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('مبيع: ${item.name}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('المتوفر: ${item.qty}'),
-              const SizedBox(height: 10),
-              TextField(
-                controller: qtyCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'الكمية المباعة',
-                  border: OutlineInputBorder(),
+                    setState(() {
+                      if (target != null) {
+                        final idx = currentWarehouse.items
+                            .indexWhere((p) => p.id == target.id);
+                        final newSerials = List<String>.from(target.serialNumbers);
+                        if (serialCtrl.text.trim().isNotEmpty) {
+                          newSerials.add(serialCtrl.text.trim());
+                        }
+                        final updated = target.copyWith(
+                          quantity: target.quantity + qty,
+                          costPrice: cost > 0 ? cost : target.costPrice,
+                          sellPrice: price >= 0 ? price : target.sellPrice,
+                          imageUrl: pickedImagePath ?? target.imageUrl,
+                          serialNumbers: newSerials,
+                        );
+                        if (idx != -1) currentWarehouse.items[idx] = updated;
+                        _recordMovement(
+                          item: updated,
+                          type: StockMovementType.stockIn,
+                          delta: qty,
+                          serialNumber: serialCtrl.text.trim().isEmpty
+                              ? null
+                              : serialCtrl.text.trim(),
+                          note: 'إدخال بضاعة',
+                        );
+                      } else {
+                        if (nameCtrl.text.trim().isEmpty || price < 0) return;
+                        final attrs = <String, String>{};
+                        for (final entry in attrCtrls.entries) {
+                          final val = entry.value.text.trim();
+                          if (val.isNotEmpty) attrs[entry.key] = val;
+                        }
+                        final newItem = ProductItem(
+                          id: 'p_${DateTime.now().millisecondsSinceEpoch}',
+                          warehouseId: currentWarehouse.id,
+                          code: codeCtrl.text.trim().isEmpty
+                              ? nextCode
+                              : codeCtrl.text.trim(),
+                          barcode: attrs['barcode'] ?? '',
+                          name: nameCtrl.text.trim(),
+                          unit: unit,
+                          quantity: qty,
+                          costPrice: cost,
+                          sellPrice: price,
+                          imageUrl: pickedImagePath,
+                          serialNumbers: serialCtrl.text.trim().isEmpty
+                              ? const []
+                              : [serialCtrl.text.trim()],
+                          attributes: attrs,
+                        );
+                        currentWarehouse.items.add(newItem);
+                        _recordMovement(
+                          item: newItem,
+                          type: StockMovementType.stockIn,
+                          delta: qty,
+                          note: 'إضافة صنف جديد',
+                        );
+                      }
+                    });
+                    await _syncWarehousesToCloud();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: Text(isRestock ? 'تأكيد الإدخال' : 'إضافة'),
                 ),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final path = await _captureOrPickImage(ctx);
-                  if (path != null) setDialogState(() => saleProofPath = path);
-                },
-                icon: const Icon(Icons.camera_alt),
-                label: Text(
-                  saleProofPath == null ? 'إرفاق إثبات بيع' : 'تم الإرفاق',
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final soldQty = int.tryParse(qtyCtrl.text.trim()) ?? 0;
-                if (soldQty <= 0 || soldQty > item.qty) {
-                  _showSnack('أدخل كمية صحيحة لا تتجاوز المتوفر.');
-                  return;
-                }
-                setState(() {
-                  item.qty -= soldQty;
-                  sales.add(SaleEntry(
-                    warehouseId: currentWarehouse.id,
-                    itemCode: item.code,
-                    itemName: item.name,
-                    qtySold: soldQty,
-                    unitPriceNewSyp: item.priceNewSyp,
-                    timestamp: DateTime.now(),
-                    proofImagePath: saleProofPath,
-                    soldByEmail: _currentUser?.email,
-                  ));
-                });
-                await _syncWarehousesToCloud();
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('تأكيد البيع'),
-            ),
-          ],
         ),
       ),
     );
@@ -862,10 +1390,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Widget _buildInventoryTab() {
     final items = currentWarehouse.items;
     return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 90),
+      padding: const EdgeInsets.only(bottom: 110),
       itemCount: items.length,
       itemBuilder: (ctx, i) {
         final item = items[i];
+        final attrSummary = item.attributes.values.take(2).join(' • ');
         return Card(
           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: Padding(
@@ -887,7 +1416,15 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Text('كود: ${item.code} • المتوفر: ${item.qty}'),
+                          Text('كود: ${item.code} • المتوفر: ${_formatQty(item)}'),
+                          if (attrSummary.isNotEmpty)
+                            Text(
+                              attrSummary,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey.shade700,
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -897,17 +1434,15 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       onPressed: () => _editProductDialog(item),
                     ),
                     IconButton(
-                      icon:
-                          Icon(Icons.delete_outline, color: Colors.red.shade700),
+                      icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
                       tooltip: 'حذف الصنف',
                       onPressed: () => _deleteProductItem(item),
                     ),
-                    if (item.imagePath != null &&
-                        File(item.imagePath!).existsSync())
+                    if (item.imageUrl != null && File(item.imageUrl!).existsSync())
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: Image.file(
-                          File(item.imagePath!),
+                          File(item.imageUrl!),
                           width: 48,
                           height: 48,
                           fit: BoxFit.cover,
@@ -922,29 +1457,26 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     FilledButton.icon(
-                      onPressed: item.qty > 0 ? () => _sellDialog(item) : null,
-                      icon: const Icon(Icons.point_of_sale),
-                      label: const Text('مبيع'),
+                      onPressed: item.quantity > 0 ? () => _addToCartDialog(item) : null,
+                      icon: const Icon(Icons.add_shopping_cart),
+                      label: const Text('فاتورة'),
                     ),
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: () => _addOrRestockDialog(existing: item),
                       icon: const Icon(Icons.add),
-                      label: const Text('زيادة'),
+                      label: const Text('إدخال'),
                     ),
                     const Spacer(),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Text(
-                          'القطعة : ${formatMoney(item.priceNewSyp)}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.grey.shade700,
-                          ),
+                          'البيع : ${formatMoney(item.sellPrice)}',
+                          style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                         ),
                         Text(
-                          'الإجمالي : ${formatMoney(item.totalNewSyp)}',
+                          'الإجمالي : ${formatMoney(item.totalSellValue)}',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -963,27 +1495,92 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
-  Widget _buildSalesTab() {
-    final wSales =
-        sales.where((s) => s.warehouseId == currentWarehouse.id).toList();
-    if (wSales.isEmpty) {
-      return const Center(child: Text('لا توجد مبيعات مسجلة في هذا المخزن.'));
-    }
-    return ListView.builder(
-      itemCount: wSales.length,
-      itemBuilder: (ctx, i) {
-        final s = wSales[wSales.length - 1 - i];
-        return Card(
-          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: ListTile(
-            title: Text('${s.itemName} (الكمية: ${s.qtySold})'),
-            subtitle: Text('الإجمالي: ${formatMoney(s.totalNewSyp)}'),
-            trailing: Text(
-              '${s.timestamp.hour.toString().padLeft(2, '0')}:${s.timestamp.minute.toString().padLeft(2, '0')}',
+  Widget _buildSalesAndReportsTab() {
+    final wInvoices =
+        invoices.where((inv) => inv.warehouseId == currentWarehouse.id).toList();
+    final summary = switch (_reportPeriodIndex) {
+      1 => StoreAnalyticsEngine.last7DaysSummary(
+          invoices,
+          warehouseId: currentWarehouse.id,
+        ),
+      2 => StoreAnalyticsEngine.thisMonthSummary(
+          invoices,
+          warehouseId: currentWarehouse.id,
+        ),
+      _ => StoreAnalyticsEngine.todaySummary(
+          invoices,
+          warehouseId: currentWarehouse.id,
+        ),
+    };
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('يومي')),
+            ButtonSegment(value: 1, label: Text('أسبوعي')),
+            ButtonSegment(value: 2, label: Text('شهري')),
+          ],
+          selected: {_reportPeriodIndex},
+          onSelectionChanged: (s) => setState(() => _reportPeriodIndex = s.first),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              children: [
+                _metricRow('إجمالي المبيعات', formatMoney(summary['salesTotal'] ?? 0)),
+                _metricRow('صافي الربح التقديري', formatMoney(summary['netProfit'] ?? 0)),
+                _metricRow('المقبوض نقداً', formatMoney(summary['cashCollected'] ?? 0)),
+                _metricRow('ذمم / آجل مفتوحة', formatMoney(summary['openReceivables'] ?? 0)),
+                _metricRow('إدخال / مشتريات', formatMoney(summary['purchasesTotal'] ?? 0)),
+              ],
             ),
           ),
-        );
-      },
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'الفواتير المسجلة',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+        ),
+        const SizedBox(height: 6),
+        if (wInvoices.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: Text('لا توجد فواتير مسجلة في هذا المخزن.')),
+          )
+        else
+          ...wInvoices.reversed.map(
+            (inv) => Card(
+              child: ListTile(
+                title: Text('فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}'),
+                subtitle: Text(
+                  '${inv.lines.length} أصناف • ${inv.paymentMethod.label}',
+                ),
+                trailing: Text(
+                  formatMoney(inv.grandTotal),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                onTap: () => _showInvoicePreviewDialog(inv),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _metricRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label),
+          Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
+        ],
+      ),
     );
   }
 
@@ -1002,7 +1599,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         FilledButton.icon(
           onPressed: _addWarehouseDialog,
           icon: const Icon(Icons.add_business),
-          label: const Text('إضافة مخزن جديد'),
+          label: const Text('إضافة مخزن / نشاط جديد'),
         ),
         const SizedBox(height: 12),
         ...List.generate(warehouses.length, (i) {
@@ -1010,7 +1607,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           return Card(
             child: ListTile(
               title: Text(w.name),
-              subtitle: Text(w.branch),
+              subtitle: Text('${w.branch} • ${w.vertical.label}'),
               trailing: i == activeWarehouseIndex
                   ? const Icon(Icons.check_circle, color: Color(0xFF1B5E20))
                   : null,
@@ -1032,8 +1629,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             title: Text(_currentUser?.email ?? 'غير مسجّل'),
             subtitle: Text(syncStatus),
             trailing: FilledButton(
-              onPressed:
-                  _currentUser == null ? _signInWithGoogle : _signOutGoogle,
+              onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
               child: Text(_currentUser == null ? 'ربط' : 'فصل'),
             ),
           ),
@@ -1042,8 +1638,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         Card(
           child: SwitchListTile(
             title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
-            subtitle:
-                const Text('تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الأجهزة'),
+            subtitle: const Text('تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الأجهزة'),
             value: isMotherDevice,
             onChanged: (val) => setState(() => isMotherDevice = val),
           ),
@@ -1062,7 +1657,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Widget build(BuildContext context) {
     final tabs = [
       'المخزون والبيع',
-      'المبيعات',
+      'الفواتير والتقارير',
       'المخازن والفرع',
       'حساب غوغل',
     ];
@@ -1078,6 +1673,15 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           foregroundColor: Colors.white,
           title: Text('تيم • ${currentWarehouse.name}'),
           actions: [
+            if (_cartLines.isNotEmpty)
+              IconButton(
+                icon: Badge(
+                  label: Text('${_cartLines.length}'),
+                  child: const Icon(Icons.receipt_long),
+                ),
+                onPressed: _openCartCheckoutSheet,
+                tooltip: 'إتمام الفاتورة',
+              ),
             IconButton(
               icon: const Icon(Icons.currency_exchange),
               onPressed: () => setState(() => showInNewSyp = !showInNewSyp),
@@ -1108,14 +1712,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   return TextButton(
                     onPressed: () => setState(() => _selectedTab = index),
                     style: TextButton.styleFrom(
-                      foregroundColor:
-                          selected ? Colors.white : Colors.white70,
+                      foregroundColor: selected ? Colors.white : Colors.white70,
                     ),
                     child: Text(
                       tabs[index],
                       style: TextStyle(
-                        fontWeight:
-                            selected ? FontWeight.bold : FontWeight.normal,
+                        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
                       ),
                     ),
                   );
@@ -1125,12 +1727,30 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ),
         ),
         floatingActionButton: _selectedTab == 0
-            ? FloatingActionButton.extended(
-                backgroundColor: const Color(0xFFB7E1A1),
-                foregroundColor: const Color(0xFF1B5E20),
-                onPressed: () => _addOrRestockDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text('إضافة صنف'),
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (_cartLines.isNotEmpty) ...[
+                    FloatingActionButton.extended(
+                      heroTag: 'checkout_fab',
+                      backgroundColor: const Color(0xFF1B5E20),
+                      foregroundColor: Colors.white,
+                      onPressed: _openCartCheckoutSheet,
+                      icon: const Icon(Icons.receipt_long),
+                      label: Text('فاتورة (${_cartLines.length})'),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  FloatingActionButton.extended(
+                    heroTag: 'add_item_fab',
+                    backgroundColor: const Color(0xFFB7E1A1),
+                    foregroundColor: const Color(0xFF1B5E20),
+                    onPressed: () => _addOrRestockDialog(),
+                    icon: const Icon(Icons.add),
+                    label: const Text('إضافة صنف'),
+                  ),
+                ],
               )
             : null,
         body: Column(
@@ -1142,9 +1762,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               child: Row(
                 children: [
                   Chip(
-                    label: Text(
-                      showInNewSyp ? '✓ ل.س جديدة' : r'✓ دولار $',
-                    ),
+                    label: Text(showInNewSyp ? '✓ ل.س جديدة' : r'✓ دولار $'),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -1162,7 +1780,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 index: _selectedTab,
                 children: [
                   _buildInventoryTab(),
-                  _buildSalesTab(),
+                  _buildSalesAndReportsTab(),
                   _buildWarehousesTab(),
                   _buildGoogleAccountTab(),
                 ],
@@ -1175,10 +1793,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('قيمة المخزون الحالي'),
-                  Text(
-                    formatMoney(currentStockValueNewSyp),
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  const Flexible(child: Text('قيمة المخزون الحالي')),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      formatMoney(currentStockValueNewSyp),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
               ),
