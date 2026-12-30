@@ -14,8 +14,8 @@ import 'package:team_app/models/erp_models.dart';
 
 import 'app_settings.dart';
 import 'security/activation_gate.dart';
-import 'services/mother_device_service.dart';
 import 'security/pin_hasher.dart';
+import 'services/mother_device_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -119,7 +119,7 @@ class WarehouseStore {
       address: (wMap['address'] ?? '').toString(),
       invoiceFooterNote:
           (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
-      items: rawItems.whereType<Map>().map((i) {
+      items: rawItems.whereType().map((i) {
         final itemMap = Map<String, dynamic>.from(i);
         if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
           itemMap['sellPrice'] = itemMap['priceNewSyp'];
@@ -171,8 +171,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Object? _authSub;
 
   late final TextEditingController _branchCtrl;
-  String Function() _syncStatusText =
-      () => tr('محلي (بياناتك محفوظة على الجهاز وتصمد بعد التحديث)', 'Local (your data is saved on this device)');
+  String Function() _syncStatusText = () => tr(
+      'محلي (بياناتك محفوظة على الجهاز وتصمد بعد التحديث)',
+      'Local (your data is saved on this device)');
 
   final List<WarehouseStore> warehouses = [
     WarehouseStore(
@@ -206,8 +207,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   File _localStoreFile(String scopeKey) {
     final safeKey = scopeKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    // يستخدم مساراً ثابتاً داخل مجلد بيانات التطبيق المعزول في Android
-    // ولا يُحذف عند التحديث فوق النسخة القديمة (update).
     return File('/data/data/com.team.app/files/taim_store_$safeKey.json');
   }
 
@@ -242,7 +241,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               WarehouseStore(
                 id: 'w1',
                 name: 'المخزن الرئيسي',
-                branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
+                branch:
+                    _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
                 vertical: BusinessVertical.general,
                 items: [],
               ),
@@ -276,15 +276,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       }
       if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
         final parsed = rawWarehouses
-            .whereType<Map>()
-            .map((entry) => WarehouseStore.fromMap(Map<String, dynamic>.from(entry)))
+            .whereType()
+            .map((entry) =>
+                WarehouseStore.fromMap(Map<String, dynamic>.from(entry)))
             .toList();
         if (parsed.isNotEmpty) {
           warehouses
             ..clear()
             ..addAll(parsed);
-          activeWarehouseIndex =
-              (data['activeWarehouseIndex'] as int? ?? 0).clamp(0, warehouses.length - 1);
+          activeWarehouseIndex = (data['activeWarehouseIndex'] as int? ?? 0)
+              .clamp(0, warehouses.length - 1);
         }
       } else {
         warehouses
@@ -293,7 +294,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             WarehouseStore(
               id: 'w1',
               name: 'المخزن الرئيسي',
-              branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
+              branch:
+                  _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
               vertical: BusinessVertical.general,
               items: [],
             ),
@@ -332,7 +334,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _loadLocalSnapshot(user: null);
 
     if (widget.firebaseInitError != null) {
-      _syncStatusText = () => tr('وضع محلي فقط (محفوظ على الجهاز ضد التحديثات)', 'Local mode only (saved on this device)');
+      _syncStatusText = () => tr(
+          'وضع محلي فقط (محفوظ على الجهاز ضد التحديثات)',
+          'Local mode only (saved on this device)');
     } else {
       _motherService = MotherDeviceService();
       _motherService.getOrCreateDeviceId().then((id) => _deviceId = id);
@@ -353,7 +357,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           if (!mounted) return;
           setState(() {
             _accountDocId = null;
-            _syncStatusText = () => tr('وضع محلي غير مربوط — بياناتك محفوظة عند التحديث', 'Not linked — data is saved locally');
+            _syncStatusText = () => tr(
+                'وضع محلي غير مربوط — بياناتك محفوظة عند التحديث',
+                'Not linked — data is saved locally');
           });
         }
       });
@@ -475,13 +481,17 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
     if (error is FirebaseException) {
       if (error.code == 'permission-denied') {
-        return tr('لا تملك صلاحية تنفيذ هذه العملية.', 'You do not have permission for this action.');
+        return tr('لا تملك صلاحية تنفيذ هذه العملية.',
+            'You do not have permission for this action.');
       }
       if (error.code == 'unavailable') {
-        return tr('تعذر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.', 'Cannot reach the server. Check the internet and retry.');
+        return tr(
+            'تعذر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.',
+            'Cannot reach the server. Check the internet and retry.');
       }
     }
-    return tr('تعذر تنفيذ العملية. تحقق من الاتصال ثم أعد المحاولة.', 'The operation failed. Check the connection and retry.');
+    return tr('تعذر تنفيذ العملية. تحقق من الاتصال ثم أعد المحاولة.',
+        'The operation failed. Check the connection and retry.');
   }
 
   Future<void> _runMotherAction(Future<String> Function() action) async {
@@ -529,7 +539,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       builder: (ctx) => AlertDialog(
         title: Text(tr('تأكيد فك القفل الإداري', 'Confirm admin unlock')),
         content: Text(
-          tr('سيتم إلغاء قفل الهاتف الأم المسجّل على جهاز آخر. استخدم هذا الخيار فقط عند فقدان الجهاز الأم أو تعطله. هل تريد المتابعة؟', 'The mother phone lock on another device will be released. Use this only if that device is lost or broken. Continue?'),
+          tr(
+              'سيتم إلغاء قفل الهاتف الأم المسجّل على جهاز آخر. استخدم هذا الخيار فقط عند فقدان الجهاز الأم أو تعطله. هل تريد المتابعة؟',
+              'The mother phone lock on another device will be released. Use this only if that device is lost or broken. Continue?'),
         ),
         actions: [
           TextButton(
@@ -582,7 +594,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     if (user == null) {
       icon = Icons.phonelink_off;
       color = Colors.grey;
-      title = tr('اربط حساب غوغل لإدارة الهاتف الأم', 'Link a Google account to manage the mother phone');
+      title = tr('اربط حساب غوغل لإدارة الهاتف الأم',
+          'Link a Google account to manage the mother phone');
       buttonLabel = tr('تفعيل الهاتف الأم', 'Activate mother phone');
     } else if (_motherError != null) {
       icon = Icons.error_outline;
@@ -593,7 +606,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     } else if (status == null) {
       icon = Icons.hourglass_empty;
       color = Colors.grey;
-      title = tr('جارٍ التحقق من حالة الهاتف الأم...', 'Checking mother phone status...');
+      title = tr('جارٍ التحقق من حالة الهاتف الأم...',
+          'Checking mother phone status...');
       buttonLabel = tr('تفعيل الهاتف الأم', 'Activate mother phone');
     } else if (status == MotherLockStatus.activeHere) {
       icon = Icons.verified_user;
@@ -636,7 +650,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 info.status != MotherLockStatus.inactive &&
                 info.ownerEmail.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text(tr('بريد الهاتف الأم: ${info.ownerEmail}', 'Mother phone email: ${info.ownerEmail}')),
+              Text(tr('بريد الهاتف الأم: ${info.ownerEmail}',
+                  'Mother phone email: ${info.ownerEmail}')),
             ],
             const SizedBox(height: 10),
             FilledButton(
@@ -668,7 +683,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   Future<void> _signInWithGoogle() async {
     if (widget.firebaseInitError != null) {
-      _showSnack(tr('Firebase غير مهيأ على هذا البناء.', 'Firebase is not configured in this build.'));
+      _showSnack(tr('Firebase غير مهيأ على هذا البناء.',
+          'Firebase is not configured in this build.'));
       return;
     }
     try {
@@ -682,7 +698,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       );
       await FirebaseAuth.instance.signInWithCredential(credential);
     } catch (e) {
-      _showSnack(tr('فشل تسجيل الدخول بحساب Google: $e', 'Google sign-in failed: $e'));
+      _showSnack(tr('فشل تسجيل الدخول بحساب Google: $e',
+          'Google sign-in failed: $e'));
     }
   }
 
@@ -699,7 +716,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final snap = await vaultRef.get();
 
     if (!snap.exists || snap.data() == null) {
-      // مستودع جديد خاص بهذا الحساب فقط، ولا يُنسخ من حساب سابق
       final emptyWarehouses = [
         WarehouseStore(
           id: 'w1',
@@ -746,7 +762,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _cancelSub(_teamSub);
     setState(() {
       _accountDocId = vaultId;
-      _syncStatusText = () => tr('مستودع الحساب: ${user.email ?? vaultId}', 'Account vault: ${user.email ?? vaultId}');
+      _syncStatusText = () => tr('مستودع الحساب: ${user.email ?? vaultId}',
+          'Account vault: ${user.email ?? vaultId}');
     });
 
     _teamSub = FirebaseFirestore.instance
@@ -763,7 +780,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       await _saveLocalSnapshot(user: user);
       if (mounted) {
         setState(() {
-          _syncStatusText = () => tr('متزامن مع حساب غوغل (${user.email ?? user.uid})', 'Synced with Google (${user.email ?? user.uid})');
+          _syncStatusText = () => tr(
+              'متزامن مع حساب غوغل (${user.email ?? user.uid})',
+              'Synced with Google (${user.email ?? user.uid})');
         });
       }
     });
@@ -783,8 +802,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     _lastDataSignature = signature;
     final deviceId = await _motherService.getOrCreateDeviceId();
 
-    await FirebaseFirestore.instance.collection('account_vaults').doc(vaultId).set({
-      if (changed) 'lastEditId': '${deviceId}_${DateTime.now().microsecondsSinceEpoch}',
+    await FirebaseFirestore.instance
+        .collection('account_vaults')
+        .doc(vaultId)
+        .set({
+      if (changed)
+        'lastEditId': '${deviceId}_${DateTime.now().microsecondsSinceEpoch}',
       if (changed) 'lastEditDeviceId': deviceId,
       if (changed) 'lastEditEmail': user.email ?? '',
       'ownerUid': user.uid,
@@ -824,7 +847,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         }
       }
     } catch (_) {
-      if (mounted) setState(() => rateSource = tr('تعذر الوصول لـ sp-today.com', 'Cannot reach sp-today.com'));
+      if (mounted) {
+        setState(() => rateSource =
+            tr('تعذر الوصول لـ sp-today.com', 'Cannot reach sp-today.com'));
+      }
     } finally {
       if (mounted) setState(() => isLoadingRate = false);
     }
@@ -856,13 +882,17 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       final file = await _picker.pickImage(source: source, imageQuality: 75);
       return file?.path;
     } catch (e) {
-      _showSnack(tr('تعذر فتح الكاميرا: $e', 'Could not open the camera: $e'));
+      _showSnack(tr(
+          'تعذر فتح الكاميرا: $e', 'Could not open the camera: $e'));
       return null;
     }
   }
 
   String formatMoney(double newSypAmount) {
-    if (showInNewSyp) return tr('${newSypAmount.toStringAsFixed(1)} ل.س جديدة', '${newSypAmount.toStringAsFixed(1)} new SYP');
+    if (showInNewSyp) {
+      return tr('${newSypAmount.toStringAsFixed(1)} ل.س جديدة',
+          '${newSypAmount.toStringAsFixed(1)} new SYP');
+    }
     final usd = usdToNewSypRate > 0 ? newSypAmount / usdToNewSypRate : 0.0;
     return r'$' + usd.toStringAsFixed(2);
   }
@@ -913,18 +943,23 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr('إضافة إلى الفاتورة: ${item.name}', 'Add to invoice: ${item.name}')),
+        title: Text(tr('إضافة إلى الفاتورة: ${item.name}',
+            'Add to invoice: ${item.name}')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(tr('المتوفر: ${_formatQty(item)} • السعر: ${formatMoney(item.sellPrice)}', 'Available: ${_formatQty(item)} • Price: ${formatMoney(item.sellPrice)}')),
+            Text(tr(
+                'المتوفر: ${_formatQty(item)} • السعر: ${formatMoney(item.sellPrice)}',
+                'Available: ${_formatQty(item)} • Price: ${formatMoney(item.sellPrice)}')),
             const SizedBox(height: 10),
             TextField(
               controller: qtyCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
-                labelText: tr('الكمية (${item.unit.label})', 'Quantity (${item.unit.label})'),
+                labelText: tr('الكمية (${item.unit.label})',
+                    'Quantity (${item.unit.label})'),
                 border: const OutlineInputBorder(),
               ),
             ),
@@ -933,20 +968,24 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               TextField(
                 controller: serialCtrl,
                 decoration: InputDecoration(
-                  labelText: tr('IMEI / الرقم التسلسلي (اختياري)', 'IMEI / serial number (optional)'),
-                  border: OutlineInputBorder(),
+                  labelText: tr('IMEI / الرقم التسلسلي (اختياري)',
+                      'IMEI / serial number (optional)'),
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ],
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('إلغاء', 'Cancel'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(tr('إلغاء', 'Cancel'))),
           FilledButton(
             onPressed: () {
               final qty = double.tryParse(qtyCtrl.text.trim()) ?? 0;
               if (qty <= 0 || qty > item.quantity) {
-                _showSnack(tr('أدخل كمية صحيحة لا تتجاوز المتوفر.', 'Enter a valid quantity within stock.'));
+                _showSnack(tr('أدخل كمية صحيحة لا تتجاوز المتوفر.',
+                    'Enter a valid quantity within stock.'));
                 return;
               }
               setState(() {
@@ -964,7 +1003,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 ));
               });
               Navigator.pop(ctx);
-              _showSnack(tr('تمت إضافة "${item.name}" إلى الفاتورة (${_cartLines.length} سطر).', 'Added "${item.name}" to the invoice (${_cartLines.length} lines).'));
+              _showSnack(tr(
+                  'تمت إضافة "${item.name}" إلى الفاتورة (${_cartLines.length} سطر).',
+                  'Added "${item.name}" to the invoice (${_cartLines.length} lines).'));
             },
             child: Text(tr('إضافة للفاتورة', 'Add to invoice')),
           ),
@@ -978,7 +1019,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       _showSnack(tr('سلة الفاتورة فارغة.', 'The invoice cart is empty.'));
       return;
     }
-    final customerCtrl = TextEditingController(text: tr('زبون نقدي', 'Cash customer'));
+    final customerCtrl =
+        TextEditingController(text: tr('زبون نقدي', 'Cash customer'));
     final phoneCtrl = TextEditingController();
     final discountCtrl = TextEditingController(text: '0');
     final notesCtrl = TextEditingController();
@@ -1007,15 +1049,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    tr('إصدار فاتورة مبيع (${_cartLines.length} أصناف)', 'New sales invoice (${_cartLines.length} items)'),
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    tr('إصدار فاتورة مبيع (${_cartLines.length} أصناف)',
+                        'New sales invoice (${_cartLines.length} items)'),
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
                   ..._cartLines.map(
                     (l) => ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: Text('${l.itemName} × ${l.quantity} ${l.unit.label}'),
+                      title: Text(
+                          '${l.itemName} × ${l.quantity} ${l.unit.label}'),
                       subtitle: l.serialNumber == null
                           ? null
                           : Text('S/N: ${l.serialNumber}'),
@@ -1027,7 +1072,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     controller: customerCtrl,
                     decoration: InputDecoration(
                       labelText: tr('اسم الزبون', 'Customer name'),
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -1035,8 +1080,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
                     decoration: InputDecoration(
-                      labelText: tr('هاتف الزبون (اختياري)', 'Customer phone (optional)'),
-                      border: OutlineInputBorder(),
+                      labelText: tr('هاتف الزبون (اختياري)',
+                          'Customer phone (optional)'),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -1044,10 +1090,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     initialValue: paymentMethod,
                     decoration: InputDecoration(
                       labelText: tr('طريقة الدفع', 'Payment method'),
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
                     ),
                     items: PaymentMethod.values
-                        .map((m) => DropdownMenuItem(value: m, child: Text(m.label)))
+                        .map((m) =>
+                            DropdownMenuItem(value: m, child: Text(m.label)))
                         .toList(),
                     onChanged: (v) {
                       if (v == null) return;
@@ -1067,11 +1114,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       Expanded(
                         child: TextField(
                           controller: discountCtrl,
-                          keyboardType:
-                              const TextInputType.numberWithOptions(decimal: true),
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
                           decoration: InputDecoration(
                             labelText: tr('الخصم', 'Discount'),
-                            border: OutlineInputBorder(),
+                            border: const OutlineInputBorder(),
                           ),
                           onChanged: (_) => setModalState(() {}),
                         ),
@@ -1080,11 +1127,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       Expanded(
                         child: TextField(
                           controller: paidCtrl,
-                          keyboardType:
-                              const TextInputType.numberWithOptions(decimal: true),
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
                           decoration: InputDecoration(
                             labelText: tr('المدفوع', 'Paid'),
-                            border: OutlineInputBorder(),
+                            border: const OutlineInputBorder(),
                           ),
                         ),
                       ),
@@ -1095,27 +1142,32 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     controller: notesCtrl,
                     decoration: InputDecoration(
                       labelText: tr('ملاحظات الفاتورة', 'Invoice notes'),
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    tr('الإجمالي النهائي: ${formatMoney(grandTotal)}', 'Grand total: ${formatMoney(grandTotal)}'),
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    tr('الإجمالي النهائي: ${formatMoney(grandTotal)}',
+                        'Grand total: ${formatMoney(grandTotal)}'),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16),
                   ),
                   const SizedBox(height: 10),
                   FilledButton.icon(
                     onPressed: () async {
                       final paid = double.tryParse(paidCtrl.text.trim()) ?? 0;
-                      final invId = 'inv_${DateTime.now().millisecondsSinceEpoch}';
+                      final invId =
+                          'inv_${DateTime.now().millisecondsSinceEpoch}';
                       final invNumber = _nextInvoiceNumber++;
 
                       for (final line in _cartLines) {
                         final idx = currentWarehouse.items
                             .indexWhere((p) => p.id == line.itemId);
                         if (idx == -1 ||
-                            currentWarehouse.items[idx].quantity < line.quantity) {
-                          _showSnack(tr('الكمية غير كافية للصنف: ${line.itemName}', 'Not enough stock for: ${line.itemName}'));
+                            currentWarehouse.items[idx].quantity <
+                                line.quantity) {
+                          _showSnack(tr('الكمية غير كافية للصنف: ${line.itemName}',
+                              'Not enough stock for: ${line.itemName}'));
                           return;
                         }
                       }
@@ -1168,7 +1220,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       _showInvoicePreviewDialog(record);
                     },
                     icon: const Icon(Icons.receipt_long),
-                    label: Text(tr('اعتماد الفاتورة وتخريج المخزون', 'Confirm invoice and deduct stock')),
+                    label: Text(tr('اعتماد الفاتورة وتخريج المخزون',
+                        'Confirm invoice and deduct stock')),
                   ),
                 ],
               ),
@@ -1185,15 +1238,20 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr('فاتورة #${inv.invoiceNumber} • ${inv.warehouseName}', 'Invoice #${inv.invoiceNumber} • ${inv.warehouseName}')),
+        title: Text(tr('فاتورة #${inv.invoiceNumber} • ${inv.warehouseName}',
+            'Invoice #${inv.invoiceNumber} • ${inv.warehouseName}')),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(tr('الزبون: ${inv.customerOrSupplierName}', 'Customer: ${inv.customerOrSupplierName}')),
-              if (inv.customerPhone.isNotEmpty) Text(tr('الهاتف: ${inv.customerPhone}', 'Phone: ${inv.customerPhone}')),
-              Text(tr('الدفع: ${inv.paymentMethod.label}', 'Payment: ${inv.paymentMethod.label}')),
+              Text(tr('الزبون: ${inv.customerOrSupplierName}',
+                  'Customer: ${inv.customerOrSupplierName}')),
+              if (inv.customerPhone.isNotEmpty)
+                Text(tr('الهاتف: ${inv.customerPhone}',
+                    'Phone: ${inv.customerPhone}')),
+              Text(tr('الدفع: ${inv.paymentMethod.label}',
+                  'Payment: ${inv.paymentMethod.label}')),
               Text(
                 '${tr('التاريخ', 'Date')}: ${inv.createdAt.year}-${inv.createdAt.month.toString().padLeft(2, '0')}-${inv.createdAt.day.toString().padLeft(2, '0')}',
               ),
@@ -1211,16 +1269,22 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 ),
               ),
               const Divider(),
-              Text(tr('المجموع: ${formatMoney(inv.subtotal)}', 'Subtotal: ${formatMoney(inv.subtotal)}')),
-              if (inv.discount > 0) Text(tr('الخصم: ${formatMoney(inv.discount)}', 'Discount: ${formatMoney(inv.discount)}')),
+              Text(tr('المجموع: ${formatMoney(inv.subtotal)}',
+                  'Subtotal: ${formatMoney(inv.subtotal)}')),
+              if (inv.discount > 0)
+                Text(tr('الخصم: ${formatMoney(inv.discount)}',
+                    'Discount: ${formatMoney(inv.discount)}')),
               Text(
-                tr('الإجمالي النهائي: ${formatMoney(inv.grandTotal)}', 'Grand total: ${formatMoney(inv.grandTotal)}'),
+                tr('الإجمالي النهائي: ${formatMoney(inv.grandTotal)}',
+                    'Grand total: ${formatMoney(inv.grandTotal)}'),
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              Text(tr('المدفوع: ${formatMoney(inv.paidAmount)}', 'Paid: ${formatMoney(inv.paidAmount)}')),
+              Text(tr('المدفوع: ${formatMoney(inv.paidAmount)}',
+                  'Paid: ${formatMoney(inv.paidAmount)}')),
               if (inv.remainingDebt > 0)
                 Text(
-                  tr('المتبقي (ذمم): ${formatMoney(inv.remainingDebt)}', 'Remaining (debt): ${formatMoney(inv.remainingDebt)}'),
+                  tr('المتبقي (ذمم): ${formatMoney(inv.remainingDebt)}',
+                      'Remaining (debt): ${formatMoney(inv.remainingDebt)}'),
                   style: TextStyle(color: Colors.red.shade700),
                 ),
               if (inv.notes.isNotEmpty) ...[
@@ -1231,7 +1295,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('إغلاق', 'Close'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(tr('إغلاق', 'Close'))),
         ],
       ),
     );
@@ -1246,7 +1312,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(tr('إضافة مخزن / متجر جديد', 'New warehouse / store')),
+          title: Text(tr(
+              'إضافة مخزن / متجر جديد', 'New warehouse / store')),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1255,7 +1322,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   controller: nameCtrl,
                   decoration: InputDecoration(
                     labelText: tr('اسم المخزن', 'Warehouse name'),
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1263,7 +1330,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   controller: branchCtrl,
                   decoration: InputDecoration(
                     labelText: tr('الفرع', 'Branch'),
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1271,10 +1338,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   initialValue: selectedVertical,
                   decoration: InputDecoration(
                     labelText: tr('قالب المهنة / النشاط', 'Business template'),
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                   items: BusinessVertical.values
-                      .map((v) => DropdownMenuItem(value: v, child: Text(v.label)))
+                      .map((v) =>
+                          DropdownMenuItem(value: v, child: Text(v.label)))
                       .toList(),
                   onChanged: (v) {
                     if (v != null) setDialogState(() => selectedVertical = v);
@@ -1284,7 +1352,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('إلغاء', 'Cancel'))),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(tr('إلغاء', 'Cancel'))),
             FilledButton(
               onPressed: () async {
                 if (nameCtrl.text.trim().isEmpty) return;
@@ -1316,9 +1386,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(tr('حذف الصنف', 'Delete item')),
-        content: Text(tr('هل تريد حذف "${item.name}" نهائياً من هذا المخزن؟', 'Permanently delete "${item.name}" from this warehouse?')),
+        content: Text(tr('هل تريد حذف "${item.name}" نهائياً من هذا المخزن؟',
+            'Permanently delete "${item.name}" from this warehouse?')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('إلغاء', 'Cancel'))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('إلغاء', 'Cancel'))),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () => Navigator.pop(ctx, true),
@@ -1344,8 +1417,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ? item.quantity.toStringAsFixed(2)
           : item.quantity.toStringAsFixed(0),
     );
-    final costCtrl = TextEditingController(text: item.costPrice.toStringAsFixed(1));
-    final priceCtrl = TextEditingController(text: item.sellPrice.toStringAsFixed(1));
+    final costCtrl =
+        TextEditingController(text: item.costPrice.toStringAsFixed(1));
+    final priceCtrl =
+        TextEditingController(text: item.sellPrice.toStringAsFixed(1));
     final serialCtrl = TextEditingController(text: item.serialNumbers.join(', '));
     UnitType unit = item.unit;
     String? pickedImagePath = item.imageUrl;
@@ -1373,17 +1448,22 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               children: [
                 Text(
                   tr('تعديل صنف: ${item.name}', 'Edit item: ${item.name}'),
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: () async {
                     final path = await _captureOrPickImage(ctx);
-                    if (path != null) setModalState(() => pickedImagePath = path);
+                    if (path != null) {
+                      setModalState(() => pickedImagePath = path);
+                    }
                   },
                   icon: const Icon(Icons.camera_alt),
                   label: Text(
-                    pickedImagePath == null ? tr('تصوير / اختيار صورة', 'Take / choose photo') : tr('تم إرفاق صورة', 'Photo attached'),
+                    pickedImagePath == null
+                        ? tr('تصوير / اختيار صورة', 'Take / choose photo')
+                        : tr('تم إرفاق صورة', 'Photo attached'),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1391,7 +1471,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   controller: nameCtrl,
                   decoration: InputDecoration(
                     labelText: tr('اسم الصنف', 'Item name'),
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1402,7 +1482,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         controller: codeCtrl,
                         decoration: InputDecoration(
                           labelText: tr('الكود', 'Code'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),
@@ -1412,10 +1492,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         initialValue: unit,
                         decoration: InputDecoration(
                           labelText: tr('الوحدة', 'Unit'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                         items: template.allowedUnits
-                            .map((u) => DropdownMenuItem(value: u, child: Text(u.label)))
+                            .map((u) => DropdownMenuItem(
+                                value: u, child: Text(u.label)))
                             .toList(),
                         onChanged: (v) {
                           if (v != null) setModalState(() => unit = v);
@@ -1430,10 +1511,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: qtyCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
                           labelText: tr('الكمية', 'Quantity'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),
@@ -1441,10 +1523,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: costCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
                           labelText: tr('سعر الكلفة', 'Cost price'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),
@@ -1452,10 +1535,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: priceCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
                           labelText: tr('سعر المبيع', 'Sale price'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),
@@ -1466,8 +1550,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   TextField(
                     controller: serialCtrl,
                     decoration: InputDecoration(
-                      labelText: tr('الأرقام التسلسلية / IMEI (مفصولة بفاصلة)', 'Serial numbers / IMEI (comma separated)'),
-                      border: OutlineInputBorder(),
+                      labelText: tr('الأرقام التسلسلية / IMEI (مفصولة بفاصلة)',
+                          'Serial numbers / IMEI (comma separated)'),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                 ],
@@ -1489,7 +1574,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     final cost = double.tryParse(costCtrl.text.trim()) ?? 0;
                     final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
                     if (nameCtrl.text.trim().isEmpty || qty < 0 || price < 0) {
-                      _showSnack(tr('تحقق من الاسم والكمية والسعر.', 'Check the name, quantity and price.'));
+                      _showSnack(tr('تحقق من الاسم والكمية والسعر.',
+                          'Check the name, quantity and price.'));
                       return;
                     }
                     final attrs = <String, String>{};
@@ -1504,8 +1590,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         .toList();
 
                     setState(() {
-                      final idx =
-                          currentWarehouse.items.indexWhere((p) => p.id == item.id);
+                      final idx = currentWarehouse.items
+                          .indexWhere((p) => p.id == item.id);
                       if (idx != -1) {
                         currentWarehouse.items[idx] = item.copyWith(
                           name: nameCtrl.text.trim(),
@@ -1579,19 +1665,26 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               children: [
                 Text(
                   isRestock
-                      ? tr('إدخال / زيادة مخزون: ${target.name}', 'Restock: ${target.name}')
-                      : tr('إضافة صنف جديد (${template.vertical.label})', 'New item (${template.vertical.label})'),
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ? tr('إدخال / زيادة مخزون: ${target.name}',
+                          'Restock: ${target.name}')
+                      : tr('إضافة صنف جديد (${template.vertical.label})',
+                          'New item (${template.vertical.label})'),
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: () async {
                     final path = await _captureOrPickImage(ctx);
-                    if (path != null) setModalState(() => pickedImagePath = path);
+                    if (path != null) {
+                      setModalState(() => pickedImagePath = path);
+                    }
                   },
                   icon: const Icon(Icons.camera_alt),
                   label: Text(
-                    pickedImagePath == null ? tr('تصوير / اختيار صورة', 'Take / choose photo') : tr('تم إرفاق صورة', 'Photo attached'),
+                    pickedImagePath == null
+                        ? tr('تصوير / اختيار صورة', 'Take / choose photo')
+                        : tr('تم إرفاق صورة', 'Photo attached'),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1600,7 +1693,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     controller: nameCtrl,
                     decoration: InputDecoration(
                       labelText: tr('اسم الصنف', 'Item name'),
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1611,7 +1704,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           controller: codeCtrl,
                           decoration: InputDecoration(
                             labelText: tr('الكود / الباركود', 'Code / barcode'),
-                            border: OutlineInputBorder(),
+                            border: const OutlineInputBorder(),
                           ),
                         ),
                       ),
@@ -1621,10 +1714,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           initialValue: unit,
                           decoration: InputDecoration(
                             labelText: tr('الوحدة', 'Unit'),
-                            border: OutlineInputBorder(),
+                            border: const OutlineInputBorder(),
                           ),
                           items: template.allowedUnits
-                              .map((u) => DropdownMenuItem(value: u, child: Text(u.label)))
+                              .map((u) => DropdownMenuItem(
+                                  value: u, child: Text(u.label)))
                               .toList(),
                           onChanged: (v) {
                             if (v != null) setModalState(() => unit = v);
@@ -1640,9 +1734,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: qtyCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
-                          labelText: isRestock ? tr('الكمية المضافة (+)', 'Quantity to add (+)') : tr('الكمية', 'Quantity'),
+                          labelText: isRestock
+                              ? tr('الكمية المضافة (+)', 'Quantity to add (+)')
+                              : tr('الكمية', 'Quantity'),
                           border: const OutlineInputBorder(),
                         ),
                       ),
@@ -1651,10 +1748,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: costCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
                           labelText: tr('سعر الكلفة', 'Cost price'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),
@@ -1662,10 +1760,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: priceCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
                           labelText: tr('سعر المبيع', 'Sale price'),
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),
@@ -1676,8 +1775,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   TextField(
                     controller: serialCtrl,
                     decoration: InputDecoration(
-                      labelText: tr('IMEI / الرقم التسلسلي (اختياري)', 'IMEI / serial number (optional)'),
-                      border: OutlineInputBorder(),
+                      labelText: tr('IMEI / الرقم التسلسلي (اختياري)',
+                          'IMEI / serial number (optional)'),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                 ],
@@ -1705,7 +1805,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       if (target != null) {
                         final idx = currentWarehouse.items
                             .indexWhere((p) => p.id == target.id);
-                        final newSerials = List<String>.from(target.serialNumbers);
+                        final newSerials =
+                            List<String>.from(target.serialNumbers);
                         if (serialCtrl.text.trim().isNotEmpty) {
                           newSerials.add(serialCtrl.text.trim());
                         }
@@ -1763,7 +1864,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     await _persistAllState();
                     if (ctx.mounted) Navigator.pop(ctx);
                   },
-                  child: Text(isRestock ? tr('تأكيد الإدخال', 'Confirm restock') : tr('إضافة', 'Add')),
+                  child: Text(isRestock
+                      ? tr('تأكيد الإدخال', 'Confirm restock')
+                      : tr('إضافة', 'Add')),
                 ),
               ],
             ),
@@ -1782,15 +1885,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.inventory_2_outlined, size: 52, color: Colors.grey),
+              const Icon(Icons.inventory_2_outlined,
+                  size: 52, color: Colors.grey),
               const SizedBox(height: 10),
               Text(
                 tr('المخزن فارغ حالياً', 'The warehouse is empty'),
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 6),
               Text(
-                tr('اضغط على "إضافة صنف" للبدء بإدخال منتجاتك.', 'Tap "Add item" to enter your products.'),
+                tr('اضغط على "إضافة صنف" للبدء بإدخال منتجاتك.',
+                    'Tap "Add item" to enter your products.'),
                 textAlign: TextAlign.center,
               ),
             ],
@@ -1825,13 +1931,17 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Text(tr('كود: ${item.code} • المتوفر: ${_formatQty(item)}', 'Code: ${item.code} • Available: ${_formatQty(item)}')),
+                          Text(tr(
+                              'كود: ${item.code} • المتوفر: ${_formatQty(item)}',
+                              'Code: ${item.code} • Available: ${_formatQty(item)}')),
                           if (attrSummary.isNotEmpty)
                             Text(
                               attrSummary,
                               style: TextStyle(
                                 fontSize: 12,
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                             ),
                         ],
@@ -1843,11 +1953,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       onPressed: () => _editProductDialog(item),
                     ),
                     IconButton(
-                      icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
+                      icon:
+                          Icon(Icons.delete_outline, color: Colors.red.shade700),
                       tooltip: tr('حذف الصنف', 'Delete item'),
                       onPressed: () => _deleteProductItem(item),
                     ),
-                    if (item.imageUrl != null && File(item.imageUrl!).existsSync())
+                    if (item.imageUrl != null &&
+                        File(item.imageUrl!).existsSync())
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: Image.file(
@@ -1866,7 +1978,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     FilledButton.icon(
-                      onPressed: item.quantity > 0 ? () => _addToCartDialog(item) : null,
+                      onPressed:
+                          item.quantity > 0 ? () => _addToCartDialog(item) : null,
                       icon: const Icon(Icons.add_shopping_cart),
                       label: Text(tr('فاتورة', 'Invoice')),
                     ),
@@ -1881,11 +1994,17 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Text(
-                          tr('البيع : ${formatMoney(item.sellPrice)}', 'Price: ${formatMoney(item.sellPrice)}'),
-                          style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                          tr('البيع : ${formatMoney(item.sellPrice)}',
+                              'Price: ${formatMoney(item.sellPrice)}'),
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant),
                         ),
                         Text(
-                          tr('الإجمالي : ${formatMoney(item.totalSellValue)}', 'Total: ${formatMoney(item.totalSellValue)}'),
+                          tr('الإجمالي : ${formatMoney(item.totalSellValue)}',
+                              'Total: ${formatMoney(item.totalSellValue)}'),
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -1942,11 +2061,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             padding: const EdgeInsets.all(12),
             child: Column(
               children: [
-                _metricRow(tr('إجمالي المبيعات', 'Total sales'), formatMoney(summary['salesTotal'] ?? 0)),
-                _metricRow(tr('صافي الربح التقديري', 'Estimated net profit'), formatMoney(summary['netProfit'] ?? 0)),
-                _metricRow(tr('المقبوض نقداً', 'Cash collected'), formatMoney(summary['cashCollected'] ?? 0)),
-                _metricRow(tr('ذمم / آجل مفتوحة', 'Open receivables'), formatMoney(summary['openReceivables'] ?? 0)),
-                _metricRow(tr('إدخال / مشتريات', 'Stock in / purchases'), formatMoney(summary['purchasesTotal'] ?? 0)),
+                _metricRow(tr('إجمالي المبيعات', 'Total sales'),
+                    formatMoney(summary['salesTotal'] ?? 0)),
+                _metricRow(tr('صافي الربح التقديري', 'Estimated net profit'),
+                    formatMoney(summary['netProfit'] ?? 0)),
+                _metricRow(tr('المقبوض نقداً', 'Cash collected'),
+                    formatMoney(summary['cashCollected'] ?? 0)),
+                _metricRow(tr('ذمم / آجل مفتوحة', 'Open receivables'),
+                    formatMoney(summary['openReceivables'] ?? 0)),
+                _metricRow(tr('إدخال / مشتريات', 'Stock in / purchases'),
+                    formatMoney(summary['purchasesTotal'] ?? 0)),
               ],
             ),
           ),
@@ -1954,20 +2078,26 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         const SizedBox(height: 10),
         Text(
           tr('الفواتير المسجلة', 'Saved invoices'),
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
         ),
         const SizedBox(height: 6),
         if (wInvoices.isEmpty)
           Padding(
-            padding: EdgeInsets.all(24),
-            child: Center(child: Text(tr('لا توجد فواتير مسجلة في هذا المخزن.', 'No invoices in this warehouse.'))),
+            padding: const EdgeInsets.all(24),
+            child: Center(
+                child: Text(tr('لا توجد فواتير مسجلة في هذا المخزن.',
+                    'No invoices in this warehouse.'))),
           )
         else
           ...wInvoices.reversed.map((inv) {
             return Card(
               child: ListTile(
-                title: Text(tr('فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}', 'Invoice #${inv.invoiceNumber} • ${inv.customerOrSupplierName}')),
-                subtitle: Text(tr('${inv.lines.length} أصناف • ${inv.paymentMethod.label}', '${inv.lines.length} items • ${inv.paymentMethod.label}')),
+                title: Text(tr(
+                    'فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}',
+                    'Invoice #${inv.invoiceNumber} • ${inv.customerOrSupplierName}')),
+                subtitle: Text(tr(
+                    '${inv.lines.length} أصناف • ${inv.paymentMethod.label}',
+                    '${inv.lines.length} items • ${inv.paymentMethod.label}')),
                 trailing: Text(
                   formatMoney(inv.grandTotal),
                   style: const TextStyle(fontWeight: FontWeight.bold),
@@ -2001,7 +2131,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           controller: _branchCtrl,
           decoration: InputDecoration(
             labelText: tr('الفرع الافتراضي', 'Default branch'),
-            border: OutlineInputBorder(),
+            border: const OutlineInputBorder(),
           ),
           onChanged: (_) => _persistAllState(),
         ),
@@ -2039,20 +2169,26 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         Card(
           child: ListTile(
             leading: const Icon(Icons.account_circle, size: 36),
-            title: Text(_currentUser?.email ?? tr('غير مسجّل (وضع محلي)', 'Not signed in (local mode)')),
+            title: Text(_currentUser?.email ??
+                tr('غير مسجّل (وضع محلي)', 'Not signed in (local mode)')),
             subtitle: Text(_syncStatusText()),
             trailing: FilledButton(
-              onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
-              child: Text(_currentUser == null ? tr('ربط', 'Link') : tr('فصل', 'Unlink')),
+              onPressed:
+                  _currentUser == null ? _signInWithGoogle : _signOutGoogle,
+              child: Text(_currentUser == null
+                  ? tr('ربط', 'Link')
+                  : tr('فصل', 'Unlink')),
             ),
           ),
         ),
         const SizedBox(height: 12),
         Card(
           child: Padding(
-            padding: EdgeInsets.all(12),
+            padding: const EdgeInsets.all(12),
             child: Text(
-              tr('كل حساب غوغل يملك مستودعاً مستقلاً خاصاً به. التبديل إلى حساب آخر يفتح مستودعاً جديداً فارغاً ولا ينقل بيانات الحساب السابق.', 'Each Google account has its own separate vault. Switching accounts opens a new empty vault and does not move the previous data.'),
+              tr(
+                  'كل حساب غوغل يملك مستودعاً مستقلاً خاصاً به. التبديل إلى حساب آخر يفتح مستودعاً جديداً فارغاً ولا ينقل بيانات الحساب السابق.',
+                  'Each Google account has its own separate vault. Switching accounts opens a new empty vault and does not move the previous data.'),
             ),
           ),
         ),
@@ -2063,17 +2199,49 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         ValueListenableBuilder<bool>(
           valueListenable: ActivationGate.isAdmin,
           builder: (context, isAdmin, _) => isAdmin
-              ? Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.verified_user),
-                    title: Text(tr('تفعيل الأجهزة', 'Device activations')),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ActivationAdminScreen(),
+              ? Column(
+                  children: [
+                    const SizedBox(height: 8),
+                    StreamBuilder<List>>(
+                      stream: _motherService.watchPendingAccessRequests(),
+                      builder: (context, snap) {
+                        final pendingCount = snap.data?.length ?? 0;
+                        return Card(
+                          child: ListTile(
+                            leading: Badge(
+                              isLabelVisible: pendingCount > 0,
+                              label: Text('$pendingCount'),
+                              child: const Icon(Icons.how_to_reg),
+                            ),
+                            title: Text(tr('طلبات دخول الحسابات',
+                                'Account access requests')),
+                            subtitle: Text(tr(
+                                'موافقة أو رفض من الهاتف الأم',
+                                'Approve or reject from mother phone')),
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) => AccessRequestsAdminScreen(
+                                    service: _motherService),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.verified_user),
+                        title: Text(tr('تفعيل الأجهزة', 'Device activations')),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => const ActivationAdminScreen(),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 )
               : const SizedBox.shrink(),
         ),
@@ -2096,149 +2264,246 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final colors = Theme.of(context).colorScheme;
 
     return Scaffold(
-        appBar: AppBar(
-          backgroundColor: colors.primary,
-          foregroundColor: colors.onPrimary,
-          title: Text(tr('تيم • ${currentWarehouse.name}', 'Team • ${currentWarehouse.name}')),
-          actions: [
-            if (_cartLines.isNotEmpty)
-              IconButton(
-                icon: Badge(
-                  label: Text('${_cartLines.length}'),
-                  child: const Icon(Icons.receipt_long),
-                ),
-                onPressed: _openCartCheckoutSheet,
-                tooltip: tr('إتمام الفاتورة', 'Checkout'),
-              ),
+      appBar: AppBar(
+        backgroundColor: colors.primary,
+        foregroundColor: colors.onPrimary,
+        title: Text(tr('تيم • ${currentWarehouse.name}',
+            'Team • ${currentWarehouse.name}')),
+        actions: [
+          if (_cartLines.isNotEmpty)
             IconButton(
-              icon: const Icon(Icons.currency_exchange),
-              onPressed: () => setState(() => showInNewSyp = !showInNewSyp),
-              tooltip: tr('تبديل العملة', 'Toggle currency'),
-            ),
-            IconButton(
-              icon: isLoadingRate
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colors.onPrimary,
-                      ),
-                    )
-                  : const Icon(Icons.refresh),
-              onPressed: _fetchExchangeRateFromSpTodayOnly,
-              tooltip: tr('تحديث سعر الصرف', 'Refresh exchange rate'),
-            ),
-          ],
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(46),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: List.generate(tabs.length, (index) {
-                  final selected = _selectedTab == index;
-                  return TextButton(
-                    onPressed: () => setState(() => _selectedTab = index),
-                    style: TextButton.styleFrom(
-                      foregroundColor: selected
-                          ? colors.onPrimary
-                          : colors.onPrimary.withValues(alpha: 0.7),
-                    ),
-                    child: Text(
-                      tabs[index],
-                      style: TextStyle(
-                        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-                      ),
-                    ),
-                  );
-                }),
+              icon: Badge(
+                label: Text('${_cartLines.length}'),
+                child: const Icon(Icons.receipt_long),
               ),
+              onPressed: _openCartCheckoutSheet,
+              tooltip: tr('إتمام الفاتورة', 'Checkout'),
+            ),
+          IconButton(
+            icon: const Icon(Icons.currency_exchange),
+            onPressed: () => setState(() => showInNewSyp = !showInNewSyp),
+            tooltip: tr('تبديل العملة', 'Toggle currency'),
+          ),
+          IconButton(
+            icon: isLoadingRate
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.onPrimary,
+                    ),
+                  )
+                : const Icon(Icons.refresh),
+            onPressed: _fetchExchangeRateFromSpTodayOnly,
+            tooltip: tr('تحديث سعر الصرف', 'Refresh exchange rate'),
+          ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(46),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: List.generate(tabs.length, (index) {
+                final selected = _selectedTab == index;
+                return TextButton(
+                  onPressed: () => setState(() => _selectedTab = index),
+                  style: TextButton.styleFrom(
+                    foregroundColor: selected
+                        ? colors.onPrimary
+                        : colors.onPrimary.withValues(alpha: 0.7),
+                  ),
+                  child: Text(
+                    tabs[index],
+                    style: TextStyle(
+                      fontWeight:
+                          selected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                );
+              }),
             ),
           ),
         ),
-        floatingActionButton: _selectedTab == 0
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (_cartLines.isNotEmpty) ...[
-                    FloatingActionButton.extended(
-                      heroTag: 'checkout_fab',
-                      backgroundColor: colors.primary,
-                      foregroundColor: colors.onPrimary,
-                      onPressed: _openCartCheckoutSheet,
-                      icon: const Icon(Icons.receipt_long),
-                      label: Text(tr('فاتورة (${_cartLines.length})', 'Invoice (${_cartLines.length})')),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
+      ),
+      floatingActionButton: _selectedTab == 0
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (_cartLines.isNotEmpty) ...[
                   FloatingActionButton.extended(
-                    heroTag: 'add_item_fab',
-                    backgroundColor: colors.primaryContainer,
-                    foregroundColor: colors.onPrimaryContainer,
-                    onPressed: () => _addOrRestockDialog(),
-                    icon: const Icon(Icons.add),
-                    label: Text(tr('إضافة صنف', 'Add item')),
+                    heroTag: 'checkout_fab',
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.onPrimary,
+                    onPressed: _openCartCheckoutSheet,
+                    icon: const Icon(Icons.receipt_long),
+                    label: Text(tr('فاتورة (${_cartLines.length})',
+                        'Invoice (${_cartLines.length})')),
                   ),
+                  const SizedBox(height: 8),
                 ],
-              )
-            : null,
-        body: Column(
-          children: [
-            _buildRemoteEditBanner(),
-            Container(
-              width: double.infinity,
-              color: colors.secondaryContainer,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  Chip(
-                    label: Text(showInNewSyp ? tr('✓ ل.س جديدة', '✓ New SYP') : tr(r'✓ دولار $', r'✓ Dollar $')),
+                FloatingActionButton.extended(
+                  heroTag: 'add_item_fab',
+                  backgroundColor: colors.primaryContainer,
+                  foregroundColor: colors.onPrimaryContainer,
+                  onPressed: () => _addOrRestockDialog(),
+                  icon: const Icon(Icons.add),
+                  label: Text(tr('إضافة صنف', 'Add item')),
+                ),
+              ],
+            )
+          : null,
+      body: Column(
+        children: [
+          _buildRemoteEditBanner(),
+          Container(
+            width: double.infinity,
+            color: colors.secondaryContainer,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Chip(
+                  label: Text(showInNewSyp
+                      ? tr('✓ ل.س جديدة', '✓ New SYP')
+                      : tr(r'✓ دولار $', r'✓ Dollar $')),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${tr('العملة', 'Currency')}: ${showInNewSyp ? tr('ل.س جديدة', 'new SYP') : 'USD'} | 1\$ = $usdToNewSypRate ($rateSource)'
+                    '${rateTime.isEmpty ? '' : '\n${tr('آخر تحديث', 'Updated')}: $rateTime'}',
+                    style: const TextStyle(fontSize: 12),
+                    softWrap: true,
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${tr('العملة', 'Currency')}: ${showInNewSyp ? tr('ل.س جديدة', 'new SYP') : 'USD'} | 1\$ = $usdToNewSypRate ($rateSource)'
-                      '${rateTime.isEmpty ? '' : '\n${tr('آخر تحديث', 'Updated')}: $rateTime'}',
-                      style: const TextStyle(fontSize: 12),
-                      softWrap: true,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Expanded(
-              child: IndexedStack(
-                index: _selectedTab,
-                children: [
-                  _buildInventoryTab(),
-                  _buildSalesAndReportsTab(),
-                  _buildWarehousesTab(),
-                  _buildGoogleAccountTab(),
-                ],
-              ),
+          ),
+          Expanded(
+            child: IndexedStack(
+              index: _selectedTab,
+              children: [
+                _buildInventoryTab(),
+                _buildSalesAndReportsTab(),
+                _buildWarehousesTab(),
+                _buildGoogleAccountTab(),
+              ],
             ),
-            Container(
-              width: double.infinity,
-              color: colors.surface,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(child: Text(tr('قيمة المخزون الحالي', 'Current stock value'))),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      formatMoney(currentStockValueNewSyp),
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+          ),
+          Container(
+            width: double.infinity,
+            color: colors.surface,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                    child: Text(tr('قيمة المخزون الحالي', 'Current stock value'))),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    formatMoney(currentStockValueNewSyp),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AccessRequestsAdminScreen extends StatelessWidget {
+  final MotherDeviceService service;
+  const AccessRequestsAdminScreen({super.key, required this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(tr('طلبات دخول الحسابات', 'Account access requests')),
+      ),
+      body: StreamBuilder<List>>(
+        stream: service.watchAllAccessRequests(),
+        builder: (context, snap) {
+          if (snap.hasError) {
+            return Center(
+                child: Text(tr('تعذر التحميل.', 'Could not load.')));
+          }
+          final requests = snap.data ?? const [];
+          if (requests.isEmpty) {
+            return Center(
+              child: Text(tr('لا توجد طلبات دخول حالياً.',
+                  'No access requests at the moment.')),
+            );
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.all(12),
+            itemCount: requests.length,
+            itemBuilder: (context, i) {
+              final req = requests[i];
+              final reqId = (req['id'] ?? '').toString();
+              final email = (req['requesterEmail'] ?? '').toString();
+              final uid = (req['requesterUid'] ?? '').toString();
+              final deviceId = (req['deviceId'] ?? '').toString();
+              final status = (req['status'] ?? 'pending').toString();
+
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        email.isEmpty ? uid : email,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                      const SizedBox(height: 4),
+                      Text('UID: $uid'),
+                      Text('${tr('الجهاز', 'Device')}: $deviceId'),
+                      Text('${tr('الحالة', 'Status')}: $status'),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: status == 'approved'
+                                ? null
+                                : () => service.reviewAccessRequest(
+                                    requestId: reqId, approve: true),
+                            icon: const Icon(Icons.check),
+                            label: Text(tr('اعتماد', 'Approve')),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: status == 'rejected'
+                                ? null
+                                : () => service.reviewAccessRequest(
+                                    requestId: reqId, approve: false),
+                            icon: const Icon(Icons.close),
+                            label: Text(tr('رفض', 'Reject')),
+                          ),
+                          IconButton(
+                            onPressed: () => service.deleteAccessRequest(reqId),
+                            icon: Icon(Icons.delete_outline,
+                                color: Colors.red.shade700),
+                            tooltip: tr('حذف الطلب', 'Delete request'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }
@@ -2269,7 +2534,8 @@ class _PinDialogState extends State<_PinDialog> {
       setState(() => _error =
           tr('أدخل من 6 إلى 12 رقماً (0-9).', 'Enter 6 to 12 digits (0-9).'));
     } else if (widget.confirm && pin != _again.text.trim()) {
-      setState(() => _error = tr('الرمزان غير متطابقين.', 'PINs do not match.'));
+      setState(
+          () => _error = tr('الرمزان غير متطابقين.', 'PINs do not match.'));
     } else {
       Navigator.pop(context, pin);
     }
@@ -2294,8 +2560,7 @@ class _PinDialogState extends State<_PinDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _field(_pin, tr('الرمز', 'PIN')),
-            if (widget.confirm)
-              _field(_again, tr('تأكيد الرمز', 'Confirm PIN')),
+            if (widget.confirm) _field(_again, tr('تأكيد الرمز', 'Confirm PIN')),
             if (_error != null)
               Text(
                 _error!,
