@@ -15,7 +15,7 @@ class MotherDeviceService {
 
   Future<String> getOrCreateDeviceId() async {
     if (_deviceId.isNotEmpty) return _deviceId;
-    final file = File('/data/data/team_app/files/taim_device_id.txt');
+    final file = File('/data/data/com.team.app/files/taim_device_id.txt');
     try {
       if (await file.exists()) {
         final existing = (await file.readAsString()).trim();
