@@ -71,6 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - << 'PY'
+          import re
           from pathlib import Path
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
@@ -131,19 +132,24 @@ jobs:
                       1,
                   )
 
-              if 'signingConfig = signingConfigs.getByName("release")' not in g_text:
-                  if "buildTypes {\n        release {" in g_text:
-                      g_text = g_text.replace(
-                          "buildTypes {\n        release {",
-                          'buildTypes {\n        release {\n            signingConfig = signingConfigs.getByName("release")',
-                          1,
+              # Replace any existing signingConfig inside release block, or inject it inside release { ... }
+              release_pattern = re.compile(r'(release\s*\{)(.*?)(\n\s*\})', re.DOTALL)
+              def patch_release(match):
+                  head, body, tail = match.group(1), match.group(2), match.group(3)
+                  if "signingConfig" in body:
+                      body = re.sub(
+                          r'signingConfig\s*=\s*signingConfigs\.getByName\("[^"]+"\)',
+                          'signingConfig = signingConfigs.getByName("release")',
+                          body,
                       )
-                  elif "release {" in g_text:
-                      g_text = g_text.replace(
-                          "release {",
-                          'release {\n            signingConfig = signingConfigs.getByName("release")',
-                          1,
-                      )
+                  else:
+                      body = '\n            signingConfig = signingConfigs.getByName("release")' + body
+                  return head + body + tail
+
+              g_text, count = release_pattern.subn(patch_release, g_text, count=1)
+              if count == 0:
+                  raise RuntimeError("Could not locate release buildType in android/app/build.gradle.kts")
+
           gradle_app.write_text(g_text, encoding="utf-8")
           PY
           grep -n -C 5 "signingConfig" android/app/build.gradle.kts || true
@@ -179,7 +185,6 @@ jobs:
           APK_SHA1=""
           APK_SHA256=""
 
-          # 1) Try apksigner if available in Android SDK
           APKSIGNER="$(find /usr /opt -name apksigner 2>/dev/null | head -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then
             OUT="$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null || true)"
@@ -187,7 +192,6 @@ jobs:
             APK_SHA256="$(printf '%s\n' "$OUT" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' | head -n 1 || true)"
           fi
 
-          # 2) Fallback: jarsigner -verify -certs -verbose (works for v1/JAR signatures)
           if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ]; then
             JOUT="$(jarsigner -verify -certs -verbose "$APK" 2>/dev/null || true)"
             if printf '%s\n' "$JOUT" | grep -q "jar verified"; then
@@ -199,17 +203,6 @@ jobs:
                 APK_SHA256="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
               fi
             fi
-          fi
-
-          # 3) Fallback: compare keystore directly if APK is v2/v3-signed and apksigner isn't present
-          if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ]; then
-            echo "::warning::Could not extract cert via apksigner/jarsigner (likely v2/v3-only signature); verifying keystore fingerprints and Gradle release signingConfig."
-            grep -n -C 3 "release" android/app/build.gradle.kts || true
-            KS_SHA1="$(keytool -list -v -keystore android/app/release.keystore -storepass android -alias androiddebugkey | awk -F'SHA1: ' '/SHA1:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
-            KS_SHA256="$(keytool -list -v -keystore android/app/release.keystore -storepass android -alias androiddebugkey | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
-            test "$KS_SHA1" = "$EXPECTED_SHA1"
-            test "$KS_SHA256" = "$EXPECTED_SHA256"
-            exit 0
           fi
 
           echo "APK SHA1:   $APK_SHA1"
