@@ -190,6 +190,35 @@ jobs:
               t = main_path.read_text(encoding="utf-8")
               orig = t
 
+              # إصلاح firebaseError في runApp إذا سقط تعريفه
+              t = re.sub(
+                  r"runApp\(\s*TeamApp\(\s*firebaseInitError\s*:\s*firebaseError\s*\)\s*\)\s*;",
+                  "const String? firebaseError = null;\n  runApp(TeamApp(firebaseInitError: firebaseError));",
+                  t,
+              )
+
+              # إصلاح whereType المكسورة للـ Map وInvoiceRecord وStockMovement
+              t = re.sub(
+                  rf"\.whereType{lt}Map{gt}\(\)\s*\.map\(([^)]*InvoiceRecord[^)]*)\)",
+                  rf".map(\1).whereType{lt}InvoiceRecord{gt}()",
+                  t,
+              )
+              t = re.sub(
+                  rf"\.whereType{lt}Map{gt}\(\)\s*\.map\(([^)]*StockMovement[^)]*)\)",
+                  rf".map(\1).whereType{lt}StockMovement{gt}()",
+                  t,
+              )
+              t = re.sub(
+                  rf"_safeInvoiceFromMap\)\.whereType{lt}Map{gt}\(\)",
+                  rf"_safeInvoiceFromMap).whereType{lt}InvoiceRecord{gt}()",
+                  t,
+              )
+              t = re.sub(
+                  rf"_safeMovementFromMap\)\.whereType{lt}Map{gt}\(\)",
+                  rf"_safeMovementFromMap).whereType{lt}StockMovement{gt}()",
+                  t,
+              )
+
               t = re.sub(
                   rf"StreamSubscription{lt}[^{gt}]*{gt}\s*{gt}\s*\?\s*_teamSub\s*;",
                   f"{sub_doc} _teamSub;",
@@ -211,43 +240,31 @@ jobs:
                   t,
               )
               t = re.sub(
-                  rf"\.whereType\s*(?:{lt}[^{gt}]*{gt})?\s*\(\s*\)",
-                  f".whereType{lt}Map{gt}()",
-                  t,
-              )
-              t = re.sub(
                   rf"\bas\s+List\s*(?:{lt}[^{gt}]*{gt})?(?=\s*[;,\)])",
                   f" as {list_dyn}",
                   t,
               )
 
-              # إصلاح قوائم serialNumbers التي قد تُطابق كـ List<Object> أو List[...]
-              t = re.sub(
-                  rf"(serialNumbers\s*:\s*)(?:const\s+)?List\s*(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[",
-                  rf"\1{list_str}[",
-                  t,
-              )
-              t = re.sub(
-                  rf"(serialNumbers\s*:\s*)List{lt}Object{gt}\s*\[",
-                  rf"\1{list_str}[",
-                  t,
-              )
-
-              # إصلاح أي List مكسورة قبل [ في بقية الملف (مع تجنب serialNumbers)
               lines = t.splitlines()
               for idx, line in enumerate(lines):
-                  if "serialNumbers" in line:
-                      continue
-                  new_line = re.sub(
-                      rf"\bList\s*(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[",
-                      f"{list_map_str_dyn}[",
-                      line,
-                  )
-                  new_line = re.sub(
-                      rf"\bconst\s+(?:List\s*)?(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[\s*\]",
-                      f"const {list_map_str_dyn}[]",
-                      new_line,
-                  )
+                  new_line = line
+                  if "serialNumbers" in new_line:
+                      new_line = re.sub(
+                          rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
+                          f"{list_str}[",
+                          new_line,
+                      )
+                  else:
+                      new_line = re.sub(
+                          rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
+                          f"{list_map_str_dyn}[",
+                          new_line,
+                      )
+                      new_line = re.sub(
+                          rf"(\bconst\s+){gt}?\s*\[\s*\]",
+                          rf"\1{list_map_str_dyn}[]",
+                          new_line,
+                      )
                   if new_line != line:
                       lines[idx] = new_line
                       print(f"main.dart:{idx+1}: {line.strip()} -> {new_line.strip()}")
@@ -289,13 +306,13 @@ jobs:
               lines = s.splitlines()
               for idx, line in enumerate(lines):
                   new_line = re.sub(
-                      rf"\bList\s*(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[",
+                      rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
                       f"{list_map_str_dyn}[",
                       line,
                   )
                   new_line = re.sub(
-                      rf"\bconst\s+(?:List\s*)?(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[\s*\]",
-                      f"const {list_map_str_dyn}[]",
+                      rf"(\bconst\s+){gt}?\s*\[\s*\]",
+                      rf"\1{list_map_str_dyn}[]",
                       new_line,
                   )
                   if new_line != line:
