@@ -196,7 +196,7 @@ class MotherDeviceService {
 
   List> _extractMapList(dynamic raw) {
     final out = >[];
-    if (raw is List) {
+    if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
           out.add(Map<String, dynamic>.from(entry));
