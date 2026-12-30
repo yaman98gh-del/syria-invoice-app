@@ -505,7 +505,7 @@ class MotherDeviceService {
     });
   }
 
-  List> _extractMapList(dynamic raw) {
+    List> _extractMapList(dynamic raw) {
     final out = >[];
     if (raw is Iterable) {
       for (final entry in raw) {
