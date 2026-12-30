@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -43,7 +44,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
+      home: TeamHomeScreen(firebaseInitError: firebaseError),
     );
   }
 }
@@ -80,6 +81,51 @@ class WarehouseStore {
         address: address,
         invoiceFooterNote: invoiceFooterNote,
       );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'branch': branch,
+        'vertical': vertical.id,
+        'phone': phone,
+        'address': address,
+        'invoiceFooterNote': invoiceFooterNote,
+        'items': items.map((p) {
+          final m = p.toMap();
+          m['qty'] = p.quantity.round();
+          m['priceNewSyp'] = p.sellPrice;
+          m['imagePath'] = p.imageUrl;
+          return m;
+        }).toList(),
+      };
+
+  static WarehouseStore fromMap(Map<String, dynamic> wMap) {
+    final wId = (wMap['id'] ?? 'w').toString();
+    final rawItems = (wMap['items'] as List<dynamic>? ?? []);
+    return WarehouseStore(
+      id: wId,
+      name: (wMap['name'] ?? 'المخزن الرئيسي').toString(),
+      branch: (wMap['branch'] ?? 'الفرع الرئيسي').toString(),
+      vertical: BusinessVertical.fromId(wMap['vertical']?.toString()),
+      phone: (wMap['phone'] ?? '').toString(),
+      address: (wMap['address'] ?? '').toString(),
+      invoiceFooterNote:
+          (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
+      items: rawItems.whereType().map((i) {
+        final itemMap = Map<String, dynamic>.from(i);
+        if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
+          itemMap['sellPrice'] = itemMap['priceNewSyp'];
+        }
+        if (itemMap['quantity'] == null && itemMap['qty'] != null) {
+          itemMap['quantity'] = itemMap['qty'];
+        }
+        if (itemMap['imageUrl'] == null && itemMap['imagePath'] != null) {
+          itemMap['imageUrl'] = itemMap['imagePath'];
+        }
+        return ProductItem.fromMap(itemMap, defaultWarehouseId: wId);
+      }).toList(),
+    );
+  }
 }
 
 class TeamHomeScreen extends StatefulWidget {
@@ -105,12 +151,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Timer? _rateTimer;
 
   User? _currentUser;
-  String? _teamId;
+  String? _accountDocId;
   Object? _teamSub;
   Object? _authSub;
 
   late final TextEditingController _branchCtrl;
-  String syncStatus = 'محلي (بانتظار ربط Firebase لحساب غوغل)';
+  String syncStatus = 'محلي (بياناتك محفوظة على الجهاز وتصمد بعد التحديث)';
 
   final List<WarehouseStore> warehouses = [
     WarehouseStore(
@@ -118,28 +164,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       name: 'المخزن الرئيسي',
       branch: 'الفرع الرئيسي',
       vertical: BusinessVertical.general,
-      items: [
-        ProductItem(
-          id: 'p1',
-          warehouseId: 'w1',
-          code: '1',
-          name: 'وصلات',
-          unit: UnitType.piece,
-          quantity: 50,
-          costPrice: 500.0,
-          sellPrice: 715.0,
-        ),
-        ProductItem(
-          id: 'p2',
-          warehouseId: 'w1',
-          code: '2',
-          name: 'كفر',
-          unit: UnitType.piece,
-          quantity: 0,
-          costPrice: 0.0,
-          sellPrice: 0.0,
-        ),
-      ],
+      items: [],
     ),
   ];
   int activeWarehouseIndex = 0;
@@ -158,25 +183,155 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     } catch (_) {}
   }
 
+  String _storageKeyForUser(User? user) {
+    if (user == null) return 'guest_local';
+    return 'acc_${user.uid}';
+  }
+
+  File _localStoreFile(String scopeKey) {
+    final safeKey = scopeKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    // يستخدم مساراً ثابتاً داخل مجلد بيانات التطبيق المعزول في Android
+    // ولا يُحذف عند التحديث فوق النسخة القديمة (update).
+    return File('/data/data/team_app/files/taim_store_$safeKey.json');
+  }
+
+  Future<void> _saveLocalSnapshot({User? user}) async {
+    final targetUser = user ?? _currentUser;
+    final scopeKey = _storageKeyForUser(targetUser);
+    try {
+      final file = _localStoreFile(scopeKey);
+      await file.parent.create(recursive: true);
+      final payload = {
+        'branch': _branchCtrl.text,
+        'activeWarehouseIndex': activeWarehouseIndex,
+        'nextInvoiceNumber': _nextInvoiceNumber,
+        'warehouses': warehouses.map((w) => w.toMap()).toList(),
+        'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
+        'movements': movements.take(600).map((e) => e.toMap()).toList(),
+      };
+      await file.writeAsString(jsonEncode(payload), flush: true);
+    } catch (_) {}
+  }
+
+  Future<void> _loadLocalSnapshot({required User? user}) async {
+    final scopeKey = _storageKeyForUser(user);
+    try {
+      final file = _localStoreFile(scopeKey);
+      if (!await file.exists()) {
+        if (!mounted) return;
+        setState(() {
+          warehouses
+            ..clear()
+            ..add(
+              WarehouseStore(
+                id: 'w1',
+                name: 'المخزن الرئيسي',
+                branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
+                vertical: BusinessVertical.general,
+                items: [],
+              ),
+            );
+          activeWarehouseIndex = 0;
+          invoices.clear();
+          movements.clear();
+          _cartLines.clear();
+          _nextInvoiceNumber = 1001;
+        });
+        return;
+      }
+
+      final raw = jsonDecode(await file.readAsString());
+      if (raw is! Map) return;
+      final data = Map<String, dynamic>.from(raw);
+      _applyStatePayload(data);
+    } catch (_) {}
+  }
+
+  void _applyStatePayload(Map<String, dynamic> data) {
+    if (!mounted) return;
+    final rawWarehouses = data['warehouses'] as List<dynamic>?;
+    final rawInvoices = data['invoices'] as List<dynamic>?;
+    final rawMovements = data['movements'] as List<dynamic>?;
+    final branch = data['branch']?.toString();
+
+    setState(() {
+      if (branch != null && branch.isNotEmpty) {
+        _branchCtrl.text = branch;
+      }
+      if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
+        final parsed = rawWarehouses
+            .whereType()
+            .map((entry) => WarehouseStore.fromMap(Map<String, dynamic>.from(entry)))
+            .toList();
+        if (parsed.isNotEmpty) {
+          warehouses
+            ..clear()
+            ..addAll(parsed);
+          activeWarehouseIndex =
+              (data['activeWarehouseIndex'] as int? ?? 0).clamp(0, warehouses.length - 1);
+        }
+      } else {
+        warehouses
+          ..clear()
+          ..add(
+            WarehouseStore(
+              id: 'w1',
+              name: 'المخزن الرئيسي',
+              branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
+              vertical: BusinessVertical.general,
+              items: [],
+            ),
+          );
+        activeWarehouseIndex = 0;
+      }
+
+      invoices.clear();
+      if (rawInvoices != null) {
+        invoices.addAll(
+          rawInvoices.map(_safeInvoiceFromMap).whereType<InvoiceRecord>(),
+        );
+      }
+
+      movements.clear();
+      if (rawMovements != null) {
+        movements.addAll(
+          rawMovements.map(_safeMovementFromMap).whereType<StockMovement>(),
+        );
+      }
+
+      final maxNum = invoices.fold<int>(
+        1000,
+        (prev, inv) => inv.invoiceNumber > prev ? inv.invoiceNumber : prev,
+      );
+      _nextInvoiceNumber = (data['nextInvoiceNumber'] as int?) ?? (maxNum + 1);
+      if (_nextInvoiceNumber <= maxNum) _nextInvoiceNumber = maxNum + 1;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
+    _loadLocalSnapshot(user: null);
 
     if (widget.firebaseInitError != null) {
-      syncStatus = 'وضع محلي فقط (تعذر تهيئة Firebase)';
+      syncStatus = 'وضع محلي فقط (محفوظ على الجهاز ضد التحديثات)';
     } else {
-      _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+      _authSub = FirebaseAuth.instance.authStateChanges().listen((user) async {
         if (!mounted) return;
         setState(() => _currentUser = user);
+        _cancelSub(_teamSub);
+        _teamSub = null;
+
         if (user != null) {
-          _loadUserTeamAndSubscribe(user);
+          await _loadLocalSnapshot(user: user);
+          await _loadAccountVaultAndSubscribe(user);
         } else {
-          _cancelSub(_teamSub);
-          _teamSub = null;
+          await _loadLocalSnapshot(user: null);
+          if (!mounted) return;
           setState(() {
-            _teamId = null;
-            syncStatus = 'غير مسجّل — اضغط لربط حساب Google';
+            _accountDocId = null;
+            syncStatus = 'وضع محلي غير مربوط — بياناتك محفوظة عند التحديث';
           });
         }
       });
@@ -209,6 +364,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       return;
     }
     try {
+      await _saveLocalSnapshot(user: _currentUser);
       final account = await _googleSignIn.signIn();
       if (account == null) return;
       final auth = await account.authentication;
@@ -223,33 +379,41 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   Future<void> _signOutGoogle() async {
+    await _saveLocalSnapshot(user: _currentUser);
     await _googleSignIn.signOut();
     await FirebaseAuth.instance.signOut();
   }
 
-  Future<void> _loadUserTeamAndSubscribe(User user) async {
+  Future<void> _loadAccountVaultAndSubscribe(User user) async {
     final db = FirebaseFirestore.instance;
-    final userRef = db.collection('users').doc(user.uid);
-    final snap = await userRef.get();
-    String? teamId = snap.data()?['teamId'] as String?;
+    final vaultId = 'acc_${user.uid}';
+    final vaultRef = db.collection('account_vaults').doc(vaultId);
+    final snap = await vaultRef.get();
 
-    if (teamId == null || teamId.isEmpty) {
-      teamId = 'team_${user.uid.substring(0, 8)}';
-      await userRef.set({
-        'email': user.email,
-        'teamId': teamId,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-
-      await db.collection('teams').doc(teamId).set({
-        'name': 'فريق ${user.displayName ?? user.email ?? "تيم"}',
-        'ownerId': user.uid,
-        'members': FieldValue.arrayUnion([user.uid]),
+    if (!snap.exists || snap.data() == null) {
+      // مستودع جديد خاص بهذا الحساب فقط، ولا يُنسخ من حساب سابق
+      final emptyWarehouses = [
+        WarehouseStore(
+          id: 'w1',
+          name: 'المخزن الرئيسي',
+          branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
+          vertical: BusinessVertical.general,
+          items: [],
+        ),
+      ];
+      await vaultRef.set({
+        'ownerUid': user.uid,
+        'ownerEmail': user.email,
+        'branch': _branchCtrl.text,
+        'activeWarehouseIndex': 0,
+        'warehouses': emptyWarehouses.map((w) => w.toMap()).toList(),
+        'invoices': const [],
+        'movements': const [],
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     }
 
-    _subscribeToTeam(teamId);
+    _subscribeToAccountVault(vaultId, user);
   }
 
   InvoiceRecord? _safeInvoiceFromMap(dynamic raw) {
@@ -270,174 +434,50 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
   }
 
-  void _subscribeToTeam(String teamId) {
+  void _subscribeToAccountVault(String vaultId, User user) {
     _cancelSub(_teamSub);
     setState(() {
-      _teamId = teamId;
-      syncStatus = 'متصل بفريق: $teamId';
+      _accountDocId = vaultId;
+      syncStatus = 'مستودع الحساب: ${user.email ?? vaultId}';
     });
 
     _teamSub = FirebaseFirestore.instance
-        .collection('teams')
-        .doc(teamId)
+        .collection('account_vaults')
+        .doc(vaultId)
         .snapshots()
-        .listen((doc) {
+        .listen((doc) async {
       final data = doc.data();
       if (data == null || !mounted) return;
-      final rawWarehouses = data['warehouses'] as List<dynamic>?;
-      final rawInvoices = data['invoices'] as List<dynamic>?;
-      final rawMovements = data['movements'] as List<dynamic>?;
-
-      setState(() {
-        if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
-          final parsed = rawWarehouses.whereType().map((entry) {
-            final wMap = Map<String, dynamic>.from(entry);
-            final wId = (wMap['id'] ?? 'w').toString();
-            final rawItems = (wMap['items'] as List<dynamic>? ?? []);
-            return WarehouseStore(
-              id: wId,
-              name: (wMap['name'] ?? 'مخزن').toString(),
-              branch: (wMap['branch'] ?? '').toString(),
-              vertical: BusinessVertical.fromId(wMap['vertical']?.toString()),
-              phone: (wMap['phone'] ?? '').toString(),
-              address: (wMap['address'] ?? '').toString(),
-              invoiceFooterNote:
-                  (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
-              items: rawItems.whereType().map((i) {
-                final itemMap = Map<String, dynamic>.from(i);
-                if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
-                  itemMap['sellPrice'] = itemMap['priceNewSyp'];
-                }
-                if (itemMap['quantity'] == null && itemMap['qty'] != null) {
-                  itemMap['quantity'] = itemMap['qty'];
-                }
-                if (itemMap['imageUrl'] == null && itemMap['imagePath'] != null) {
-                  itemMap['imageUrl'] = itemMap['imagePath'];
-                }
-                return ProductItem.fromMap(itemMap, defaultWarehouseId: wId);
-              }).toList(),
-            );
-          }).toList();
-
-          if (parsed.isNotEmpty) {
-            warehouses
-              ..clear()
-              ..addAll(parsed);
-            if (activeWarehouseIndex >= warehouses.length) {
-              activeWarehouseIndex = 0;
-            }
-          }
-        }
-
-        if (rawInvoices != null) {
-          final parsedInvoices = rawInvoices
-              .map(_safeInvoiceFromMap)
-              .whereType<InvoiceRecord>()
-              .toList();
-          invoices
-            ..clear()
-            ..addAll(parsedInvoices);
-          final maxNum = invoices.fold<int>(
-            1000,
-            (prev, inv) => inv.invoiceNumber > prev ? inv.invoiceNumber : prev,
-          );
-          _nextInvoiceNumber = maxNum + 1;
-        }
-
-        if (rawMovements != null) {
-          final parsedMovements = rawMovements
-              .map(_safeMovementFromMap)
-              .whereType<StockMovement>()
-              .toList();
-          movements
-            ..clear()
-            ..addAll(parsedMovements);
-        }
-
-        syncStatus = 'تمت المزامنة مع الفريق ($teamId)';
-      });
+      if (data['ownerUid'] != null && data['ownerUid'] != user.uid) return;
+      _applyStatePayload(data);
+      await _saveLocalSnapshot(user: user);
+      if (mounted) {
+        setState(() {
+          syncStatus = 'متزامن مع حساب غوغل (${user.email ?? user.uid})';
+        });
+      }
     });
   }
 
-  Future<void> _syncWarehousesToCloud() async {
+  Future<void> _persistAllState() async {
+    await _saveLocalSnapshot(user: _currentUser);
+
     final user = _currentUser;
-    final teamId = _teamId;
-    if (user == null || teamId == null || widget.firebaseInitError != null) {
+    final vaultId = _accountDocId;
+    if (user == null || vaultId == null || widget.firebaseInitError != null) {
       return;
     }
 
-    final payload = warehouses
-        .map((w) => {
-              'id': w.id,
-              'name': w.name,
-              'branch': w.branch,
-              'vertical': w.vertical.id,
-              'phone': w.phone,
-              'address': w.address,
-              'invoiceFooterNote': w.invoiceFooterNote,
-              'items': w.items.map((p) {
-                final m = p.toMap();
-                m['qty'] = p.quantity.round();
-                m['priceNewSyp'] = p.sellPrice;
-                m['imagePath'] = p.imageUrl;
-                return m;
-              }).toList(),
-            })
-        .toList();
-
-    await FirebaseFirestore.instance.collection('teams').doc(teamId).set({
-      'warehouses': payload,
-      'invoices': invoices.take(200).map((e) => e.toMap()).toList(),
-      'movements': movements.take(400).map((e) => e.toMap()).toList(),
-      'members': FieldValue.arrayUnion([user.uid]),
+    await FirebaseFirestore.instance.collection('account_vaults').doc(vaultId).set({
+      'ownerUid': user.uid,
+      'ownerEmail': user.email,
+      'branch': _branchCtrl.text,
+      'activeWarehouseIndex': activeWarehouseIndex,
+      'warehouses': warehouses.map((w) => w.toMap()).toList(),
+      'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
+      'movements': movements.take(600).map((e) => e.toMap()).toList(),
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
-  }
-
-  Future<void> _joinOrCreateTeamDialog() async {
-    final user = _currentUser;
-    if (user == null) {
-      _showSnack('سجّل الدخول بحساب Google أولاً.');
-      return;
-    }
-    final ctrl = TextEditingController(text: _teamId ?? '');
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('ربط / الانضمام إلى فريق مشترك'),
-        content: TextField(
-          controller: ctrl,
-          decoration: const InputDecoration(
-            labelText: 'معرف الفريق (Team ID)',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final id = ctrl.text.trim();
-              if (id.isEmpty) return;
-              final db = FirebaseFirestore.instance;
-              await db.collection('users').doc(user.uid).set({
-                'email': user.email,
-                'teamId': id,
-              }, SetOptions(merge: true));
-              await db.collection('teams').doc(id).set({
-                'members': FieldValue.arrayUnion([user.uid]),
-                'updatedAt': FieldValue.serverTimestamp(),
-              }, SetOptions(merge: true));
-              _subscribeToTeam(id);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('انضمام ومزامنة'),
-          ),
-        ],
-      ),
-    );
   }
 
   Future<void> _fetchExchangeRateFromSpTodayOnly() async {
@@ -805,7 +845,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         _cartLines.clear();
                       });
 
-                      await _syncWarehousesToCloud();
+                      await _persistAllState();
                       if (ctx.mounted) Navigator.pop(ctx);
                       _showInvoicePreviewDialog(record);
                     },
@@ -824,13 +864,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void _showInvoicePreviewDialog(InvoiceRecord? rawInv) {
     final inv = rawInv;
     if (inv == null) return;
-    final paymentLabel = inv.paymentMethod.label;
-    final subtotalText = formatMoney(inv.subtotal);
-    final discountText = formatMoney(inv.discount);
-    final grandTotalText = formatMoney(inv.grandTotal);
-    final paidText = formatMoney(inv.paidAmount);
-    final debtText = formatMoney(inv.remainingDebt);
-
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -842,7 +875,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             children: [
               Text('الزبون: ${inv.customerOrSupplierName}'),
               if (inv.customerPhone.isNotEmpty) Text('الهاتف: ${inv.customerPhone}'),
-              Text('الدفع: $paymentLabel'),
+              Text('الدفع: ${inv.paymentMethod.label}'),
               Text(
                 'التاريخ: ${inv.createdAt.year}-${inv.createdAt.month.toString().padLeft(2, '0')}-${inv.createdAt.day.toString().padLeft(2, '0')}',
               ),
@@ -860,16 +893,16 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 ),
               ),
               const Divider(),
-              Text('المجموع: $subtotalText'),
-              if (inv.discount > 0) Text('الخصم: $discountText'),
+              Text('المجموع: ${formatMoney(inv.subtotal)}'),
+              if (inv.discount > 0) Text('الخصم: ${formatMoney(inv.discount)}'),
               Text(
-                'الإجمالي النهائي: $grandTotalText',
+                'الإجمالي النهائي: ${formatMoney(inv.grandTotal)}',
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              Text('المدفوع: $paidText'),
+              Text('المدفوع: ${formatMoney(inv.paidAmount)}'),
               if (inv.remainingDebt > 0)
                 Text(
-                  'المتبقي (ذمم): $debtText',
+                  'المتبقي (ذمم): ${formatMoney(inv.remainingDebt)}',
                   style: TextStyle(color: Colors.red.shade700),
                 ),
               if (inv.notes.isNotEmpty) ...[
@@ -949,7 +982,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   ));
                   activeWarehouseIndex = warehouses.length - 1;
                 });
-                await _syncWarehousesToCloud();
+                await _persistAllState();
                 if (ctx.mounted) Navigator.pop(ctx);
               },
               child: const Text('حفظ'),
@@ -980,7 +1013,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     setState(() {
       currentWarehouse.items.removeWhere((p) => p.id == item.id);
     });
-    await _syncWarehousesToCloud();
+    await _persistAllState();
     _showSnack('تم حذف "${item.name}".');
   }
 
@@ -1171,7 +1204,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         );
                       }
                     });
-                    await _syncWarehousesToCloud();
+                    await _persistAllState();
                     if (ctx.mounted) Navigator.pop(ctx);
                   },
                   child: const Text('حفظ التعديلات'),
@@ -1193,7 +1226,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final codeCtrl = TextEditingController(text: target?.code ?? nextCode);
     final nameCtrl = TextEditingController(text: target?.name ?? '');
     final qtyCtrl = TextEditingController(
-      text: isRestock ? (target.unit.allowFractions ? '1.0' : '10') : '50',
+      text: isRestock ? (target.unit.allowFractions ? '1.0' : '10') : '1',
     );
     final costCtrl = TextEditingController(
       text: target != null ? target.costPrice.toStringAsFixed(1) : '0',
@@ -1409,7 +1442,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         );
                       }
                     });
-                    await _syncWarehousesToCloud();
+                    await _persistAllState();
                     if (ctx.mounted) Navigator.pop(ctx);
                   },
                   child: Text(isRestock ? 'تأكيد الإدخال' : 'إضافة'),
@@ -1424,6 +1457,29 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   Widget _buildInventoryTab() {
     final items = currentWarehouse.items;
+    if (items.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.inventory_2_outlined, size: 52, color: Colors.grey),
+              const SizedBox(height: 10),
+              const Text(
+                'المخزن فارغ حالياً',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'اضغط على "إضافة صنف" للبدء بإدخال منتجاتك.',
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 110),
       itemCount: items.length,
@@ -1590,15 +1646,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           )
         else
           ...wInvoices.reversed.map((inv) {
-            final titleText = 'فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}';
-            final subtitleText = '${inv.lines.length} أصناف • ${inv.paymentMethod.label}';
-            final totalText = formatMoney(inv.grandTotal);
             return Card(
               child: ListTile(
-                title: Text(titleText),
-                subtitle: Text(subtitleText),
+                title: Text('فاتورة #${inv.invoiceNumber} • ${inv.customerOrSupplierName}'),
+                subtitle: Text('${inv.lines.length} أصناف • ${inv.paymentMethod.label}'),
                 trailing: Text(
-                  totalText,
+                  formatMoney(inv.grandTotal),
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 onTap: () => _showInvoicePreviewDialog(inv),
@@ -1632,6 +1685,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             labelText: 'الفرع الافتراضي',
             border: OutlineInputBorder(),
           ),
+          onChanged: (_) => _persistAllState(),
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
@@ -1649,7 +1703,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               trailing: i == activeWarehouseIndex
                   ? const Icon(Icons.check_circle, color: Color(0xFF1B5E20))
                   : null,
-              onTap: () => setState(() => activeWarehouseIndex = i),
+              onTap: () async {
+                setState(() => activeWarehouseIndex = i);
+                await _persistAllState();
+              },
             ),
           );
         }),
@@ -1664,11 +1721,20 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         Card(
           child: ListTile(
             leading: const Icon(Icons.account_circle, size: 36),
-            title: Text(_currentUser?.email ?? 'غير مسجّل'),
+            title: Text(_currentUser?.email ?? 'غير مسجّل (وضع محلي)'),
             subtitle: Text(syncStatus),
             trailing: FilledButton(
               onPressed: _currentUser == null ? _signInWithGoogle : _signOutGoogle,
               child: Text(_currentUser == null ? 'ربط' : 'فصل'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        const Card(
+          child: Padding(
+            padding: EdgeInsets.all(12),
+            child: Text(
+              'كل حساب غوغل يملك مستودعاً مستقلاً خاصاً به. التبديل إلى حساب آخر يفتح مستودعاً جديداً فارغاً ولا ينقل بيانات الحساب السابق.',
             ),
           ),
         ),
@@ -1680,12 +1746,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             value: isMotherDevice,
             onChanged: (val) => setState(() => isMotherDevice = val),
           ),
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: _joinOrCreateTeamDialog,
-          icon: const Icon(Icons.group_add),
-          label: const Text('تغيير / الانضمام إلى فريق'),
         ),
       ],
     );
@@ -1808,6 +1868,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       'العملة: ${showInNewSyp ? "ل.س جديدة" : "USD"} | 1\$ = $usdToNewSypRate ($rateSource)'
                       '${rateTime.isEmpty ? "" : "\nآخر تحديث: $rateTime"}',
                       style: const TextStyle(fontSize: 12),
+                      softWrap: true,
                     ),
                   ),
                 ],
