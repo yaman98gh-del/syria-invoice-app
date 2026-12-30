@@ -26,7 +26,7 @@ class MotherDeviceService {
       }
       await file.parent.create(recursive: true);
       final stamp = DateTime.now().millisecondsSinceEpoch;
-      _deviceId = 'dev_${stamp}_$pid';
+      _deviceId = 'dev_$stamp';
       await file.writeAsString(_deviceId, flush: true);
     } catch (_) {
       final stamp = DateTime.now().millisecondsSinceEpoch;
