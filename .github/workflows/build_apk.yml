@@ -1,3 +1,4 @@
+هذا build android apk كود عدله وارسله لي  
 name: Build Android APK
 
 on:
@@ -156,144 +157,15 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Repair mangled Dart generics (safe pass)
+      - name: Inspect lib/main.dart before analyze
         run: |
           set -euo pipefail
-          python3 - << 'PY'
-          import re
-          from pathlib import Path
-
-          lt = chr(60)
-          gt = chr(62)
-          map_t = f"Map{lt}String, dynamic{gt}"
-          list_map_t = f"List{lt}{map_t}{gt}"
-          list_str_t = f"List{lt}String{gt}"
-          list_dyn_t = f"List{lt}dynamic{gt}"
-
-          def fix_file(path: Path, is_main: bool) -> None:
-              if not path.exists():
-                  return
-              text = path.read_text(encoding="utf-8")
-              orig = text
-
-              text = re.sub(r"^Import\b", "import", text, flags=re.MULTILINE)
-
-              text = re.sub(
-                  rf"StreamSubscription{lt}DocumentSnapshot{gt}\s*{gt}\s*\?",
-                  f"StreamSubscription{lt}DocumentSnapshot{lt}{map_t}{gt}{gt}?",
-                  text,
-              )
-              text = re.sub(
-                  rf"StreamSubscription{lt}QuerySnapshot{gt}\s*{gt}",
-                  f"StreamSubscription{lt}QuerySnapshot{lt}{map_t}{gt}{gt}",
-                  text,
-              )
-
-              text = re.sub(rf"\bList{gt}\s+(?=[A-Za-z_])", f"{list_map_t} ", text)
-              text = re.sub(rf"\bList{gt}\s*(?=\))", list_map_t, text)
-              text = re.sub(rf"\bList{gt}\s*\[", f"{list_map_t}[", text)
-
-              text = re.sub(rf"\bconst\s+{gt}\s*\[\s*\]", f"const {list_map_t}[]", text)
-              text = re.sub(rf"(?<=[=:\s]){gt}\s*\[\s*\]", f"{list_map_t}[]", text)
-
-              text = re.sub(rf"\bas\s+List(?=\s*[;,\)\]])", f" as {list_dyn_t}", text)
-
-              if is_main:
-                  text = re.sub(
-                      r"\.whereType\s*\(\s*\)\s*\.map\(([^)]*InvoiceRecord[^)]*)\)",
-                      r".map(\1).whereType<InvoiceRecord>()",
-                      text,
-                  )
-                  text = re.sub(
-                      r"\.whereType\s*\(\s*\)\s*\.map\(([^)]*StockMovement[^)]*)\)",
-                      r".map(\1).whereType<StockMovement>()",
-                      text,
-                  )
-                  text = re.sub(
-                      rf"serialNumbers\s*:\s*List{lt}Object{gt}\s*\[",
-                      f"serialNumbers: {list_str_t}[",
-                      text,
-                  )
-                  text = re.sub(
-                      r"(\b\w*(?:Count|Index|Total|Qty|Quantity)\w*\s*=\s*)([^;]+\.toDouble\(\))",
-                      r"\1(\2).round()",
-                      text,
-                  )
-
-              if text != orig:
-                  path.write_text(text, encoding="utf-8")
-                  print(f"Patched {path}")
-
-          fix_file(Path("lib/main.dart"), is_main=True)
-          fix_file(Path("lib/services/mother_device_service.dart"), is_main=False)
-          PY
-
-      - name: Fix remaining Dart issues (pattern pass)
-        run: |
-          set -euo pipefail
-          python3 - << 'PY'
-          import re
-          from pathlib import Path
-
-          lt = chr(60)
-          gt = chr(62)
-          map_t = f"Map{lt}String, dynamic{gt}"
-          list_map_t = f"List{lt}{map_t}{gt}"
-
-          def fix_literal_lines(path: Path, is_main: bool) -> None:
-              if not path.exists():
-                  return
-              text = path.read_text(encoding="utf-8")
-              lines = text.splitlines()
-              changed = False
-
-              if is_main:
-                  has_firebase_error_decl = any(
-                      re.search(r"\b(final|var|const|String\??)\s+firebaseError\b", l)
-                      for l in lines
-                  )
-                  if not has_firebase_error_decl and any("firebaseError" in l for l in lines):
-                      for i, l in enumerate(lines):
-                          if re.search(r"\b(Future<void>|void)\s+main\s*\(", l):
-                              j = i + 1
-                              while j < len(lines) and "{" not in lines[j]:
-                                  j += 1
-                              if j < len(lines):
-                                  lines.insert(j + 1, "  String? firebaseError;")
-                                  changed = True
-                                  print(f"{path}:{j+2}: inserted String? firebaseError;")
-                              break
-
-              for i, l in enumerate(lines):
-                  new_l = l
-                  if "serialNumbers" in new_l:
-                      new_l = re.sub(
-                          rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
-                          f"List{lt}String{gt}[",
-                          new_l,
-                      )
-                  else:
-                      new_l = re.sub(
-                          rf"\bList(?:\s*{lt}[^{gt}]*{gt}|\s*{gt})?\s*\[",
-                          f"{list_map_t}[",
-                          new_l,
-                      )
-                      new_l = re.sub(
-                          rf"(=\s*|:\s*|const\s+){gt}\s*\[\s*\]",
-                          rf"\1{list_map_t}[]",
-                          new_l,
-                      )
-                  if new_l != l:
-                      lines[i] = new_l
-                      changed = True
-                      print(f"{path}:{i+1}: {l.strip()} -> {new_l.strip()}")
-
-              if changed:
-                  path.write_text("\n".join(lines) + ("\n" if text.endswith("\n") else ""), encoding="utf-8")
-
-          fix_literal_lines(Path("lib/main.dart"), is_main=True)
-          fix_literal_lines(Path("lib/services/mother_device_service.dart"), is_main=False)
-          PY
+          test -f lib/main.dart
+          echo "HEAD: $(git rev-parse HEAD)"
+          echo "Lines: $(wc -l < lib/main.dart)"
+          head -n 5 lib/main.dart
+          echo "--- around 147-152 ---"
+          nl -ba lib/main.dart | sed -n '142,156p' || true
 
       - name: Analyze app code
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
