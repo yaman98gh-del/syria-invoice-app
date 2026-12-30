@@ -160,30 +160,48 @@ jobs:
         run: |
           set -euo pipefail
           python3 - << 'PY'
+          import re
           from pathlib import Path
 
-          targets = [
-              Path("lib/main.dart"),
-              Path("lib/services/mother_device_service.dart"),
-          ]
-          replacements = [
-              ("StreamSubscription<DocumentSnapshot>>?", "StreamSubscription<DocumentSnapshot>>?"),
-              ("StreamSubscription<QuerySnapshot>>?", "StreamSubscription<QuerySnapshot>>?"),
-              ("List> _pendingRequests = >[];", "List> _pendingRequests = >[];"),
-              ("'invoices': const >[],", "'invoices': const >[],"),
-              ("'movements': const >[],", "'movements': const >[],"),
-              (".whereType().map(", ".whereType().map("),
-          ]
-          for p in targets:
-              if not p.exists():
-                  continue
-              text = p.read_text(encoding="utf-8")
+          def patch_file(path: Path, rules, inspect_lines):
+              if not path.exists():
+                  print(f"Missing {path}")
+                  return
+              text = path.read_text(encoding="utf-8")
               orig = text
-              for old, new in replacements:
-                  text = text.replace(old, new)
+              for pattern, repl in rules:
+                  text = re.sub(pattern, repl, text, flags=re.MULTILINE)
               if text != orig:
-                  p.write_text(text, encoding="utf-8")
-                  print(f"Repaired {p}")
+                  path.write_text(text, encoding="utf-8")
+                  print(f"Repaired {path}")
+              else:
+                  print(f"No regex match in {path}")
+                  lines = text.splitlines()
+                  for line_no in inspect_lines:
+                      idx = line_no - 1
+                      if 0 <= idx < len(lines):
+                          print(f"  L{line_no}: {lines[idx]}")
+
+          main_rules = [
+              (r"StreamSubscription<\s*DocumentSnapshot\s*>\s*>\s*\?", "StreamSubscription<DocumentSnapshot>>?"),
+              (r"StreamSubscription<\s*QuerySnapshot\s*>\s*>\s*\?", "StreamSubscription<QuerySnapshot>>?"),
+              (r"List\s*>\s*_pendingRequests\s*=\s*>\s*\[\s*\]", "List> _pendingRequests = >[]"),
+              (r"('\s*(?:invoices|movements)\s*'\s*:\s*const\s*)>\s*\[\s*\]", r"\1>[]"),
+              (r"\.whereType\s*<\s*>\s*\(\s*\)", ".whereType()"),
+              (r"\.whereType\s*\(\s*\)\s*\.map\s*\(", ".whereType().map("),
+          ]
+
+          service_rules = [
+              (r"List\s*>\s*requests", "List> requests"),
+              (r"final\s+list\s*=\s*<\s*>\s*\[\s*\]", "final list = >[]"),
+              (r"List\s*>\s*_extractMapList", "List> _extractMapList"),
+              (r"final\s+out\s*=\s*<\s*>\s*\[\s*\]", "final out = >[]"),
+              (r"Map\s*>\s*_extractMap", "Map<String, dynamic> _extractMap"),
+              (r"return\s*<\s*>\s*\{\s*\}", "return <String, dynamic>{}"),
+          ]
+
+          patch_file(Path("lib/main.dart"), main_rules, (432, 433, 960, 1567))
+          patch_file(Path("lib/services/mother_device_service.dart"), service_rules, (38, 40, 197))
           PY
 
       - name: Inspect Dart files before analyze
