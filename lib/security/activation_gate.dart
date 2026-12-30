@@ -27,8 +27,8 @@ class ActivationGate extends StatefulWidget {
 
 class _ActivationGateState extends State<ActivationGate> {
   StreamSubscription<User?>? _authSub;
-  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _ownerSub;
-  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _deviceSub;
+  StreamSubscription<DocumentSnapshot>>? _ownerSub;
+  StreamSubscription<DocumentSnapshot>>? _deviceSub;
   User? _user;
   String _deviceId = '';
   String? _ownerUid;
@@ -42,7 +42,7 @@ class _ActivationGateState extends State<ActivationGate> {
   bool get _allowed =>
       _isOwner || (_ownerUid != null && _activation?['status'] == 'approved');
 
-  DocumentReference<Map<String, dynamic>> get _deviceRef => FirebaseFirestore
+  DocumentReference> get _deviceRef => FirebaseFirestore
       .instance
       .collection('device_activations')
       .doc('${_deviceId}_${_user!.uid}');
@@ -177,8 +177,8 @@ class _ActivationGateState extends State<ActivationGate> {
           'Sign in to activate this copy.');
     } else if (status == 'pending') {
       message = tr(
-          'بانتظار موافقة المالك. أرسل له الرمز: ${_activation?['code']}',
-          'Waiting for owner approval. Send them this code: ${_activation?['code']}');
+          'بانتظار موافقة الهاتف الأم لهذا الطلب.',
+          'Waiting for mother device approval for this request.');
     } else if (status == 'revoked') {
       message = tr('أوقف المالك تفعيل هذا الجهاز.',
           'The owner has revoked this device.');
@@ -232,7 +232,7 @@ class ActivationAdminScreen extends StatelessWidget {
   const ActivationAdminScreen({super.key});
 
   Future<void> _setStatus(
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    QueryDocumentSnapshot> doc,
     String status,
   ) async {
     final db = FirebaseFirestore.instance;
@@ -256,23 +256,19 @@ class ActivationAdminScreen extends StatelessWidget {
 
   Future<void> _change(
     BuildContext context,
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    QueryDocumentSnapshot> doc,
     String status,
   ) async {
-    var typed = '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(status == 'approved'
-            ? tr('أدخل الرمز الذي أبلغك به المستخدم',
-                'Enter the code the user gave you')
+            ? tr('اعتماد هذا الجهاز من الهاتف الأم؟',
+                'Approve this device from the mother phone?')
             : tr('إيقاف تفعيل هذا الجهاز؟', 'Revoke this device?')),
-        content: status == 'approved'
-            ? TextField(
-                keyboardType: TextInputType.number,
-                onChanged: (v) => typed = v.trim(),
-              )
-            : null,
+        content: Text(
+          '${doc.data()['email'] ?? ''}\n${doc.data()['deviceId'] ?? ''}',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -287,11 +283,6 @@ class ActivationAdminScreen extends StatelessWidget {
     );
     if (confirmed != true || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    if (status == 'approved' && typed != doc.data()['code']) {
-      messenger.showSnackBar(SnackBar(
-          content: Text(tr('الرمز غير مطابق.', 'The code does not match.'))));
-      return;
-    }
     try {
       await _setStatus(doc, status);
     } catch (_) {
@@ -304,7 +295,7 @@ class ActivationAdminScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(tr('تفعيل الأجهزة', 'Device activations'))),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: FirebaseFirestore.instance
             .collection('device_activations')
             .orderBy('requestedAt', descending: true)
