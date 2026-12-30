@@ -25,10 +25,12 @@ class MotherDeviceService {
         }
       }
       await file.parent.create(recursive: true);
-      _deviceId = 'dev_${DateTime.now().millisecondsSinceEpoch}_${pid}';
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      _deviceId = 'dev_${stamp}_$pid';
       await file.writeAsString(_deviceId, flush: true);
     } catch (_) {
-      _deviceId = 'dev_mem_${DateTime.now().millisecondsSinceEpoch}';
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      _deviceId = 'dev_mem_$stamp';
     }
     return _deviceId;
   }
@@ -44,11 +46,12 @@ class MotherDeviceService {
         .where('status', isEqualTo: 'pending')
         .snapshots()
         .listen((snap) {
-      final list = snap.docs.map((d) {
+      final list = >[];
+      for (final d in snap.docs) {
         final m = Map<String, dynamic>.from(d.data());
         m['id'] = d.id;
-        return m;
-      }).toList();
+        list.add(m);
+      }
       onData(list);
     });
   }
@@ -148,23 +151,15 @@ class MotherDeviceService {
 
       final vaultSnap = await tx.get(vaultRef);
       final data = vaultSnap.data() ?? <String, dynamic>{};
-      final rawWarehouses = (data['warehouses'] as List<dynamic>? ?? const <dynamic>[])
-          .whereType()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      final rawWarehouses = _extractMapList(data['warehouses']);
 
       final wId = (req['warehouseId'] ?? 'w1').toString();
       final wIdx = rawWarehouses.indexWhere((w) => w['id'] == wId);
       if (wIdx == -1) return;
 
-      final items = (rawWarehouses[wIdx]['items'] as List<dynamic>? ?? const <dynamic>[])
-          .whereType()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-
+      final items = _extractMapList(rawWarehouses[wIdx]['items']);
       final action = (req['action'] ?? '').toString();
-      final payload =
-          Map<String, dynamic>.from(req['payload'] as Map? ?? const <String, dynamic>{});
+      final payload = _extractMap(req['payload']);
 
       if (action == 'add_item') {
         items.add(payload);
@@ -176,8 +171,8 @@ class MotherDeviceService {
       } else if (action == 'restock') {
         final idx = items.indexWhere((p) => p['id'] == payload['id']);
         if (idx != -1) {
-          final oldQty = (items[idx]['quantity'] as num?)?.toDouble() ?? 0;
-          final addQty = (payload['addQty'] as num?)?.toDouble() ?? 0;
+          final oldQty = _toDouble(items[idx]['quantity']);
+          final addQty = _toDouble(payload['addQty']);
           items[idx]['quantity'] = oldQty + addQty;
         }
       }
@@ -197,5 +192,29 @@ class MotherDeviceService {
         'reviewedAt': FieldValue.serverTimestamp(),
       });
     });
+  }
+
+  List> _extractMapList(dynamic raw) {
+    final out = >[];
+    if (raw is List) {
+      for (final entry in raw) {
+        if (entry is Map) {
+          out.add(Map<String, dynamic>.from(entry));
+        }
+      }
+    }
+    return out;
+  }
+
+  Map<String, dynamic> _extractMap(dynamic raw) {
+    if (raw is Map) {
+      return Map<String, dynamic>.from(raw);
+    }
+    return <String, dynamic>{};
+  }
+
+  double _toDouble(dynamic raw) {
+    if (raw is num) return raw.toDouble();
+    return double.tryParse(raw?.toString() ?? '') ?? 0.0;
   }
 }
