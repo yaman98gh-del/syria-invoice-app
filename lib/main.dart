@@ -12,6 +12,8 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:team_app/models/erp_models.dart';
 
+import 'services/mother_device_service.dart';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   String? firebaseError;
@@ -111,7 +113,7 @@ class WarehouseStore {
       address: (wMap['address'] ?? '').toString(),
       invoiceFooterNote:
           (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
-      items: rawItems.whereType().map((i) {
+      items: rawItems.whereType<Map>().map((i) {
         final itemMap = Map<String, dynamic>.from(i);
         if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
           itemMap['sellPrice'] = itemMap['priceNewSyp'];
@@ -143,7 +145,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   int _selectedTab = 0;
   int _reportPeriodIndex = 0;
   bool showInNewSyp = true;
-  bool isMotherDevice = true;
+  late final MotherDeviceService _motherService;
+  StreamSubscription<MotherLockInfo>? _motherSub;
+  MotherLockInfo? _motherInfo;
+  String? _motherError;
+  bool isLoading = false;
   double usdToNewSypRate = 141.5;
   String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
@@ -192,7 +198,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final safeKey = scopeKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     // يستخدم مساراً ثابتاً داخل مجلد بيانات التطبيق المعزول في Android
     // ولا يُحذف عند التحديث فوق النسخة القديمة (update).
-    return File('/data/data/team_app/files/taim_store_$safeKey.json');
+    return File('/data/data/com.team.app/files/taim_store_$safeKey.json');
   }
 
   Future<void> _saveLocalSnapshot({User? user}) async {
@@ -260,7 +266,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       }
       if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
         final parsed = rawWarehouses
-            .whereType()
+            .whereType<Map>()
             .map((entry) => WarehouseStore.fromMap(Map<String, dynamic>.from(entry)))
             .toList();
         if (parsed.isNotEmpty) {
@@ -317,11 +323,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     if (widget.firebaseInitError != null) {
       syncStatus = 'وضع محلي فقط (محفوظ على الجهاز ضد التحديثات)';
     } else {
+      _motherService = MotherDeviceService();
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) async {
         if (!mounted) return;
         setState(() => _currentUser = user);
         _cancelSub(_teamSub);
         _teamSub = null;
+        _watchMotherLock(user);
 
         if (user != null) {
           await _loadLocalSnapshot(user: user);
@@ -348,6 +356,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void dispose() {
     _cancelSub(_authSub);
     _cancelSub(_teamSub);
+    _motherSub?.cancel();
     _rateTimer?.cancel();
     _branchCtrl.dispose();
     super.dispose();
@@ -356,6 +365,200 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void _showSnack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _watchMotherLock(User? user) {
+    _motherSub?.cancel();
+    _motherSub = null;
+    if (!mounted) return;
+    setState(() {
+      _motherInfo = null;
+      _motherError = null;
+    });
+    if (user == null) return;
+
+    _motherSub = _motherService
+        .watchMotherLock(vaultId: 'acc_${user.uid}')
+        .listen(
+      (info) {
+        if (!mounted) return;
+        setState(() {
+          _motherInfo = info;
+          _motherError = null;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() {
+          _motherInfo = null;
+          _motherError = _motherErrorText(error);
+        });
+      },
+    );
+  }
+
+  String _motherErrorText(Object error) {
+    if (error is MotherLockException) return error.toString();
+    if (error is FirebaseException) {
+      if (error.code == 'permission-denied') {
+        return 'لا تملك صلاحية تنفيذ هذه العملية.';
+      }
+      if (error.code == 'unavailable') {
+        return 'تعذر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.';
+      }
+    }
+    return 'تعذر تنفيذ العملية. تحقق من الاتصال ثم أعد المحاولة.';
+  }
+
+  Future<void> _runMotherAction(Future<String> Function() action) async {
+    if (isLoading) return;
+    setState(() => isLoading = true);
+    try {
+      _showSnack(await action());
+    } catch (e) {
+      _showSnack(_motherErrorText(e));
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> _toggleMotherLock(bool enable) async {
+    final user = _currentUser;
+    if (user == null) return;
+    await _runMotherAction(
+      () => _motherService.toggleLock(
+        user: user,
+        vaultId: 'acc_${user.uid}',
+        enable: enable,
+      ),
+    );
+  }
+
+  Future<void> _confirmForceUnlock() async {
+    final user = _currentUser;
+    if (user == null || isLoading) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد فك القفل الإداري'),
+        content: const Text(
+          'سيتم إلغاء قفل الهاتف الأم المسجّل على جهاز آخر. استخدم هذا الخيار فقط عند فقدان الجهاز الأم أو تعطله. هل تريد المتابعة؟',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('نعم، فك القفل'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _currentUser?.uid != user.uid) return;
+    await _runMotherAction(
+      () => _motherService.forceUnlock(user: user, vaultId: 'acc_${user.uid}'),
+    );
+  }
+
+  Widget _buildMotherDeviceCard() {
+    final user = _currentUser;
+    final info = _motherInfo;
+    final status = info?.status;
+
+    final IconData icon;
+    final Color color;
+    final String title;
+    final String buttonLabel;
+    VoidCallback? onPressed;
+
+    if (user == null) {
+      icon = Icons.phonelink_off;
+      color = Colors.grey;
+      title = 'اربط حساب غوغل لإدارة الهاتف الأم';
+      buttonLabel = 'تفعيل الهاتف الأم';
+    } else if (_motherError != null) {
+      icon = Icons.error_outline;
+      color = Colors.red.shade700;
+      title = _motherError!;
+      buttonLabel = 'إعادة المحاولة';
+      onPressed = () => _watchMotherLock(user);
+    } else if (status == null) {
+      icon = Icons.hourglass_empty;
+      color = Colors.grey;
+      title = 'جارٍ التحقق من حالة الهاتف الأم...';
+      buttonLabel = 'تفعيل الهاتف الأم';
+    } else if (status == MotherLockStatus.activeHere) {
+      icon = Icons.verified_user;
+      color = const Color(0xFF1B5E20);
+      title = 'مفعّل على هذا الجهاز';
+      buttonLabel = 'إلغاء قفل الهاتف الأم';
+      onPressed = () => _toggleMotherLock(false);
+    } else if (status == MotherLockStatus.lockedElsewhere) {
+      icon = Icons.lock;
+      color = Colors.orange.shade800;
+      title = 'مقفّل على جهاز آخر';
+      buttonLabel = 'التفعيل مقفّل';
+    } else {
+      icon = Icons.lock_open;
+      color = Colors.grey.shade700;
+      title = 'غير مفعّل';
+      buttonLabel = 'تفعيل الهاتف الأم';
+      onPressed = () => _toggleMotherLock(true);
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, color: color),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(fontWeight: FontWeight.bold, color: color),
+                  ),
+                ),
+              ],
+            ),
+            if (info != null &&
+                info.status != MotherLockStatus.inactive &&
+                info.ownerEmail.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('بريد الهاتف الأم: ${info.ownerEmail}'),
+            ],
+            const SizedBox(height: 10),
+            FilledButton(
+              onPressed: isLoading ? null : onPressed,
+              child: isLoading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(buttonLabel),
+            ),
+            if (status == MotherLockStatus.lockedElsewhere) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: isLoading ? null : _confirmForceUnlock,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade700,
+                ),
+                icon: const Icon(Icons.admin_panel_settings),
+                label: const Text('فك القفل (إداري)'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _signInWithGoogle() async {
@@ -1739,14 +1942,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        Card(
-          child: SwitchListTile(
-            title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
-            subtitle: const Text('تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الأجهزة'),
-            value: isMotherDevice,
-            onChanged: (val) => setState(() => isMotherDevice = val),
-          ),
-        ),
+        _buildMotherDeviceCard(),
       ],
     );
   }
