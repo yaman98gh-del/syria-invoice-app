@@ -163,6 +163,16 @@ jobs:
           import re
           from pathlib import Path
 
+          lt = chr(60)
+          gt = chr(62)
+          map_str_dyn = f"Map{lt}String, dynamic{gt}"
+          list_map_str_dyn = f"List{lt}{map_str_dyn}{gt}"
+          list_dyn = f"List{lt}dynamic{gt}"
+          doc_snap = f"DocumentSnapshot{lt}{map_str_dyn}{gt}"
+          query_snap = f"QuerySnapshot{lt}{map_str_dyn}{gt}"
+          sub_doc = f"StreamSubscription{lt}{doc_snap}{gt}?"
+          sub_query = f"StreamSubscription{lt}{query_snap}{gt}?"
+
           def dump_lines(path: Path, line_nos):
               if not path.exists():
                   print(f"MISSING: {path}")
@@ -175,6 +185,15 @@ jobs:
 
           main_path = Path("lib/main.dart")
           svc_path = Path("lib/services/mother_device_service.dart")
+          models_path = Path("lib/models/erp_models.dart")
+
+          for p in (main_path, svc_path, models_path):
+              if p.exists():
+                  txt = p.read_text(encoding="utf-8")
+                  fixed = re.sub(r"^Import\b", "import", txt, flags=re.MULTILINE)
+                  if fixed != txt:
+                      p.write_text(fixed, encoding="utf-8")
+                      print(f"Fixed Import casing in {p}")
 
           dump_lines(main_path, [157, 158, 159, 165, 175, 186, 187, 188, 263, 264, 265, 281, 352, 431, 432, 959, 1566])
           dump_lines(svc_path, [38, 40, 49, 197, 198])
@@ -182,13 +201,36 @@ jobs:
           if main_path.exists():
               t = main_path.read_text(encoding="utf-8")
               orig = t
-              t = re.sub(r"StreamSubscription<[^>]*>\s*>\s*\?\s*_teamSub\s*;", "StreamSubscription<DocumentSnapshot>>? _teamSub;", t)
-              t = re.sub(r"StreamSubscription<[^>]*>\s*>\s*\?\s*_requestsSub\s*;", "StreamSubscription<QuerySnapshot>>? _requestsSub;", t)
-              t = re.sub(r"List\s*>?\s*_pendingRequests\s*=\s*>?\s*\[\s*\]\s*;", "List> _pendingRequests = >[];", t)
-              t = re.sub(r"('\s*invoices\s*'\s*:\s*const\s*)>?\s*\[\s*\]", r"\1>[]", t)
-              t = re.sub(r"('\s*movements\s*'\s*:\s*const\s*)>?\s*\[\s*\]", r"\1>[]", t)
-              t = re.sub(r"\.whereType\s*(?:<[^>]*>)?\s*\(\s*\)", ".whereType()", t)
-              t = re.sub(r"\bas\s+List\s*(?:<[^>]*>)?(?=\s*[;,\)])", " as List<dynamic>", t)
+              t = re.sub(
+                  rf"StreamSubscription{lt}[^{gt}]*{gt}\s*{gt}\s*\?\s*_teamSub\s*;",
+                  f"{sub_doc} _teamSub;",
+                  t,
+              )
+              t = re.sub(
+                  rf"StreamSubscription{lt}[^{gt}]*{gt}\s*{gt}\s*\?\s*_requestsSub\s*;",
+                  f"{sub_query} _requestsSub;",
+                  t,
+              )
+              t = re.sub(
+                  rf"List\s*{gt}?\s*_pendingRequests\s*=\s*{gt}?\s*\[\s*\]\s*;",
+                  f"{list_map_str_dyn} _pendingRequests = {list_map_str_dyn}[];",
+                  t,
+              )
+              t = re.sub(
+                  rf"('\s*(?:invoices|movements)\s*'\s*:\s*const\s*){gt}?\s*\[\s*\]",
+                  rf"\1{list_map_str_dyn}[]",
+                  t,
+              )
+              t = re.sub(
+                  rf"\.whereType\s*(?:{lt}[^{gt}]*{gt})?\s*\(\s*\)",
+                  f".whereType{lt}Map{gt}()",
+                  t,
+              )
+              t = re.sub(
+                  rf"\bas\s+List\s*(?:{lt}[^{gt}]*{gt})?(?=\s*[;,\)])",
+                  f" as {list_dyn}",
+                  t,
+              )
               if t != orig:
                   main_path.write_text(t, encoding="utf-8")
                   print("Patched lib/main.dart")
@@ -196,10 +238,31 @@ jobs:
           if svc_path.exists():
               s = svc_path.read_text(encoding="utf-8")
               orig_s = s
-              s = re.sub(r"void\s+Function\s*\(\s*List\s*>?\s*requests\s*\)", "void Function(List> requests)", s)
-              s = re.sub(r"final\s+list\s*=\s*>?\s*\[\s*\]\s*;", "final list = >[];", s)
-              s = re.sub(r"List\s*>?\s*_extractMapList\s*\(", "List> _extractMapList(", s)
-              s = re.sub(r"final\s+out\s*=\s*>?\s*\[\s*\]\s*;", "final out = >[];", s)
+              s = re.sub(
+                  rf"StreamSubscription{lt}QuerySnapshot{gt}\s*{gt}\s*subscribePendingRequests",
+                  f"StreamSubscription{lt}{query_snap}{gt} subscribePendingRequests",
+                  s,
+              )
+              s = re.sub(
+                  rf"void\s+Function\s*\(\s*List\s*{gt}?\s*requests\s*\)",
+                  f"void Function({list_map_str_dyn} requests)",
+                  s,
+              )
+              s = re.sub(
+                  rf"final\s+list\s*=\s*{gt}?\s*\[\s*\]\s*;",
+                  f"final list = {list_map_str_dyn}[];",
+                  s,
+              )
+              s = re.sub(
+                  rf"List\s*{gt}?\s*_extractMapList\s*\(",
+                  f"{list_map_str_dyn} _extractMapList(",
+                  s,
+              )
+              s = re.sub(
+                  rf"final\s+out\s*=\s*{gt}?\s*\[\s*\]\s*;",
+                  f"final out = {list_map_str_dyn}[];",
+                  s,
+              )
               if s != orig_s:
                   svc_path.write_text(s, encoding="utf-8")
                   print("Patched lib/services/mother_device_service.dart")
