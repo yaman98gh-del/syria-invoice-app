@@ -266,6 +266,25 @@ jobs:
               if s != orig_s:
                   svc_path.write_text(s, encoding="utf-8")
                   print("Patched lib/services/mother_device_service.dart")
+
+          for path in (main_path, svc_path):
+              if not path.exists():
+                  continue
+              txt = path.read_text(encoding="utf-8")
+              orig = txt
+              txt = re.sub(
+                  rf"\bList\s*(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[",
+                  f"{list_map_str_dyn}[",
+                  txt,
+              )
+              txt = re.sub(
+                  rf"\bconst\s+(?:List\s*)?(?:{lt}[^{gt}]*{gt}|{gt})?\s*\[\s*\]",
+                  f"const {list_map_str_dyn}[]",
+                  txt,
+              )
+              if txt != orig:
+                  path.write_text(txt, encoding="utf-8")
+                  print(f"Final literal guard patched {path}")
           PY
 
       - name: Inspect Dart files before analyze
