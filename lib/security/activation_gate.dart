@@ -330,7 +330,8 @@ class _ActivationGateState extends State<ActivationGate> {
           'Sign in to activate this copy.');
     } else if (_activation?['status'] != 'revoked' &&
         _access?['status'] == 'pending') {
-      message = tr('بانتظار موافقة الهاتف الأم أو المالك (${_activation?['code']})',
+      message = tr(
+          'بانتظار موافقة الهاتف الأم أو المالك (${_activation?['code']})',
           'Waiting for the mother phone or owner (${_activation?['code']})');
     } else if (_access?['status'] == 'rejected') {
       message = tr('رفض الهاتف الأم طلب هذا الجهاز.',
