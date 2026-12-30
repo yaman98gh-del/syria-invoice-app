@@ -143,7 +143,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   int _selectedTab = 0;
   int _reportPeriodIndex = 0;
   bool showInNewSyp = true;
-  bool isMotherDevice = true;
+  bool isMotherDevice = false;
   double usdToNewSypRate = 141.5;
   String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
@@ -154,6 +154,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   String? _accountDocId;
   Object? _teamSub;
   Object? _authSub;
+  Object? _requestsSub;
+
+  String _deviceId = '';
+  String? _motherDeviceId;
+  bool _isMotherLockedByOther = false;
+  bool _isUpdatingMotherLock = false;
+  List> _pendingRequests = [];
+
+  bool get _isCurrentDeviceMother =>
+      _motherDeviceId != null &&
+      _motherDeviceId!.isNotEmpty &&
+      _motherDeviceId == _deviceId;
 
   late final TextEditingController _branchCtrl;
   String syncStatus = 'محلي (بياناتك محفوظة على الجهاز وتصمد بعد التحديث)';
@@ -183,6 +195,27 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     } catch (_) {}
   }
 
+  Future<String> _getOrCreateDeviceId() async {
+    if (_deviceId.isNotEmpty) return _deviceId;
+    final file = File('/data/data/team_app/files/taim_device_id.txt');
+    try {
+      if (await file.exists()) {
+        final existing = (await file.readAsString()).trim();
+        if (existing.isNotEmpty) {
+          _deviceId = existing;
+          return _deviceId;
+        }
+      }
+      await file.parent.create(recursive: true);
+      _deviceId =
+          'dev_${DateTime.now().millisecondsSinceEpoch}_${identityHashCode(this)}';
+      await file.writeAsString(_deviceId, flush: true);
+    } catch (_) {
+      _deviceId = 'dev_mem_${identityHashCode(this)}';
+    }
+    return _deviceId;
+  }
+
   String _storageKeyForUser(User? user) {
     if (user == null) return 'guest_local';
     return 'acc_${user.uid}';
@@ -190,8 +223,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   File _localStoreFile(String scopeKey) {
     final safeKey = scopeKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    // يستخدم مساراً ثابتاً داخل مجلد بيانات التطبيق المعزول في Android
-    // ولا يُحذف عند التحديث فوق النسخة القديمة (update).
     return File('/data/data/team_app/files/taim_store_$safeKey.json');
   }
 
@@ -312,6 +343,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void initState() {
     super.initState();
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
+    _getOrCreateDeviceId();
     _loadLocalSnapshot(user: null);
 
     if (widget.firebaseInitError != null) {
@@ -319,9 +351,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     } else {
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) async {
         if (!mounted) return;
+        await _getOrCreateDeviceId();
         setState(() => _currentUser = user);
         _cancelSub(_teamSub);
+        _cancelSub(_requestsSub);
         _teamSub = null;
+        _requestsSub = null;
 
         if (user != null) {
           await _loadLocalSnapshot(user: user);
@@ -331,6 +366,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           if (!mounted) return;
           setState(() {
             _accountDocId = null;
+            _motherDeviceId = null;
+            _isMotherLockedByOther = false;
+            isMotherDevice = false;
+            _pendingRequests = [];
             syncStatus = 'وضع محلي غير مربوط — بياناتك محفوظة عند التحديث';
           });
         }
@@ -348,6 +387,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void dispose() {
     _cancelSub(_authSub);
     _cancelSub(_teamSub);
+    _cancelSub(_requestsSub);
     _rateTimer?.cancel();
     _branchCtrl.dispose();
     super.dispose();
@@ -388,32 +428,37 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final db = FirebaseFirestore.instance;
     final vaultId = 'acc_${user.uid}';
     final vaultRef = db.collection('account_vaults').doc(vaultId);
-    final snap = await vaultRef.get();
 
-    if (!snap.exists || snap.data() == null) {
-      // مستودع جديد خاص بهذا الحساب فقط، ولا يُنسخ من حساب سابق
-      final emptyWarehouses = [
-        WarehouseStore(
-          id: 'w1',
-          name: 'المخزن الرئيسي',
-          branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
-          vertical: BusinessVertical.general,
-          items: [],
-        ),
-      ];
-      await vaultRef.set({
-        'ownerUid': user.uid,
-        'ownerEmail': user.email,
-        'branch': _branchCtrl.text,
-        'activeWarehouseIndex': 0,
-        'warehouses': emptyWarehouses.map((w) => w.toMap()).toList(),
-        'invoices': const [],
-        'movements': const [],
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+    try {
+      final snap = await vaultRef.get();
+      if (!snap.exists || snap.data() == null) {
+        final emptyWarehouses = [
+          WarehouseStore(
+            id: 'w1',
+            name: 'المخزن الرئيسي',
+            branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
+            vertical: BusinessVertical.general,
+            items: [],
+          ),
+        ];
+        await vaultRef.set({
+          'ownerUid': user.uid,
+          'ownerEmail': user.email,
+          'motherDeviceId': '',
+          'branch': _branchCtrl.text,
+          'activeWarehouseIndex': 0,
+          'warehouses': emptyWarehouses.map((w) => w.toMap()).toList(),
+          'invoices': const [],
+          'movements': const [],
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+      _subscribeToAccountVault(vaultId, user);
+    } catch (e) {
+      if (mounted) {
+        setState(() => syncStatus = 'تعذر فتح مستودع الحساب: $e');
+      }
     }
-
-    _subscribeToAccountVault(vaultId, user);
   }
 
   InvoiceRecord? _safeInvoiceFromMap(dynamic raw) {
@@ -434,12 +479,33 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
   }
 
+  void _subscribeToChangeRequests(String vaultId) {
+    _cancelSub(_requestsSub);
+    _requestsSub = FirebaseFirestore.instance
+        .collection('account_vaults')
+        .doc(vaultId)
+        .collection('change_requests')
+        .where('status', isEqualTo: 'pending')
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      final list = snap.docs.map((d) {
+        final m = Map<String, dynamic>.from(d.data());
+        m['id'] = d.id;
+        return m;
+      }).toList();
+      setState(() => _pendingRequests = list);
+    }, onError: (_) {});
+  }
+
   void _subscribeToAccountVault(String vaultId, User user) {
     _cancelSub(_teamSub);
     setState(() {
       _accountDocId = vaultId;
       syncStatus = 'مستودع الحساب: ${user.email ?? vaultId}';
     });
+
+    _subscribeToChangeRequests(vaultId);
 
     _teamSub = FirebaseFirestore.instance
         .collection('account_vaults')
@@ -449,14 +515,198 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       final data = doc.data();
       if (data == null || !mounted) return;
       if (data['ownerUid'] != null && data['ownerUid'] != user.uid) return;
+
+      final motherId = (data['motherDeviceId'] ?? '').toString().trim();
+      final lockedByOther = motherId.isNotEmpty && motherId != _deviceId;
+      final isSelfMother = motherId.isNotEmpty && motherId == _deviceId;
+
+      setState(() {
+        _motherDeviceId = motherId.isEmpty ? null : motherId;
+        _isMotherLockedByOther = lockedByOther;
+        isMotherDevice = isSelfMother;
+      });
+
       _applyStatePayload(data);
       await _saveLocalSnapshot(user: user);
+
       if (mounted) {
         setState(() {
-          syncStatus = 'متزامن مع حساب غوغل (${user.email ?? user.uid})';
+          syncStatus = isSelfMother
+              ? 'متزامن (هذا الجهاز هو الهاتف الأم)'
+              : lockedByOther
+                  ? 'متزامن (وضع فرعي — التعديلات تُرسل للهاتف الأم)'
+                  : 'متزامن مع حساب غوغل (${user.email ?? user.uid})';
         });
       }
+    }, onError: (e) {
+      if (mounted) setState(() => syncStatus = 'خطأ مزامنة: $e');
     });
+  }
+
+  Future<void> _toggleMotherDeviceLock(bool enable) async {
+    final user = _currentUser;
+    final vaultId = _accountDocId;
+    if (user == null || vaultId == null || widget.firebaseInitError != null) {
+      _showSnack('اربط حساب غوغل أولاً لتفعيل قفل الهاتف الأم.');
+      return;
+    }
+
+    final devId = await _getOrCreateDeviceId();
+    final ref = FirebaseFirestore.instance.collection('account_vaults').doc(vaultId);
+
+    setState(() => _isUpdatingMotherLock = true);
+    try {
+      await FirebaseFirestore.instance.runTransaction((tx) async {
+        final snap = await tx.get(ref);
+        final data = snap.data() ?? {};
+        final currentMother = (data['motherDeviceId'] ?? '').toString().trim();
+
+        if (enable) {
+          if (currentMother.isNotEmpty && currentMother != devId) {
+            throw StateError('LOCKED_BY_OTHER');
+          }
+          tx.set(ref, {
+            'ownerUid': user.uid,
+            'ownerEmail': user.email,
+            'motherDeviceId': devId,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        } else {
+          if (currentMother.isNotEmpty && currentMother != devId) {
+            throw StateError('NOT_OWNER_DEVICE');
+          }
+          tx.set(ref, {
+            'motherDeviceId': '',
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        }
+      });
+      _showSnack(
+        enable
+            ? 'تم تفعيل هذا الهاتف كهاتف أم وحُجب التفعيل عن باقي الأجهزة.'
+            : 'تم إلغاء قفل الهاتف الأم.',
+      );
+    } on StateError catch (e) {
+      if (e.message == 'LOCKED_BY_OTHER') {
+        _showSnack('الهاتف الأم مفعّل على جهاز آخر ولا يمكن تفعيله هنا.');
+      } else {
+        _showSnack('فقط الهاتف الأم يمكنه إلغاء التفعيل.');
+      }
+    } catch (e) {
+      _showSnack('تعذر تحديث قفل الهاتف الأم: $e');
+    } finally {
+      if (mounted) setState(() => _isUpdatingMotherLock = false);
+    }
+  }
+
+  Future<void> _submitChangeRequest({
+    required String action,
+    required Map<String, dynamic> payload,
+  }) async {
+    final user = _currentUser;
+    final vaultId = _accountDocId;
+    if (user == null || vaultId == null) {
+      _showSnack('اربط حساب غوغل لإرسال طلب تعديل للهاتف الأم.');
+      return;
+    }
+    final devId = await _getOrCreateDeviceId();
+    try {
+      await FirebaseFirestore.instance
+          .collection('account_vaults')
+          .doc(vaultId)
+          .collection('change_requests')
+          .add({
+        'action': action,
+        'warehouseId': currentWarehouse.id,
+        'requesterDeviceId': devId,
+        'requesterEmail': user.email ?? '',
+        'status': 'pending',
+        'payload': payload,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      _showSnack('تم إرسال طلب التعديل إلى الهاتف الأم للموافقة.');
+    } catch (e) {
+      _showSnack('تعذر إرسال الطلب: $e');
+    }
+  }
+
+  Future<void> _reviewChangeRequest(String reqId, bool approve) async {
+    final vaultId = _accountDocId;
+    if (vaultId == null || !_isCurrentDeviceMother) return;
+
+    final db = FirebaseFirestore.instance;
+    final vaultRef = db.collection('account_vaults').doc(vaultId);
+    final reqRef = vaultRef.collection('change_requests').doc(reqId);
+
+    try {
+      await db.runTransaction((tx) async {
+        final reqSnap = await tx.get(reqRef);
+        final req = reqSnap.data();
+        if (req == null || req['status'] != 'pending') return;
+
+        if (!approve) {
+          tx.update(reqRef, {
+            'status': 'rejected',
+            'reviewedByDeviceId': _deviceId,
+            'reviewedAt': FieldValue.serverTimestamp(),
+          });
+          return;
+        }
+
+        final vaultSnap = await tx.get(vaultRef);
+        final data = vaultSnap.data() ?? {};
+        final rawWarehouses = (data['warehouses'] as List<dynamic>? ?? [])
+            .whereType()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+
+        final wId = (req['warehouseId'] ?? 'w1').toString();
+        final wIdx = rawWarehouses.indexWhere((w) => w['id'] == wId);
+        if (wIdx == -1) return;
+
+        final items = (rawWarehouses[wIdx]['items'] as List<dynamic>? ?? [])
+            .whereType()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+
+        final action = req['action']?.toString() ?? '';
+        final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? {});
+
+        if (action == 'add_item') {
+          items.add(payload);
+        } else if (action == 'update_item') {
+          final idx = items.indexWhere((p) => p['id'] == payload['id']);
+          if (idx != -1) items[idx] = payload;
+        } else if (action == 'delete_item') {
+          items.removeWhere((p) => p['id'] == payload['id']);
+        } else if (action == 'restock') {
+          final idx = items.indexWhere((p) => p['id'] == payload['id']);
+          if (idx != -1) {
+            final oldQty = (items[idx]['quantity'] as num?)?.toDouble() ?? 0;
+            final addQty = (payload['addQty'] as num?)?.toDouble() ?? 0;
+            items[idx]['quantity'] = oldQty + addQty;
+          }
+        }
+
+        rawWarehouses[wIdx]['items'] = items;
+        tx.set(vaultRef, {
+          'warehouses': rawWarehouses,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        tx.update(reqRef, {
+          'status': 'approved',
+          'reviewedByDeviceId': _deviceId,
+          'reviewedAt': FieldValue.serverTimestamp(),
+        });
+      });
+      _showSnack(
+        approve
+            ? 'تمت الموافقة على التعديل وتعميمه على جميع الأجهزة.'
+            : 'تم رفض طلب التعديل.',
+      );
+    } catch (e) {
+      _showSnack('تعذر معالجة الطلب: $e');
+    }
   }
 
   Future<void> _persistAllState() async {
@@ -468,16 +718,25 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       return;
     }
 
-    await FirebaseFirestore.instance.collection('account_vaults').doc(vaultId).set({
-      'ownerUid': user.uid,
-      'ownerEmail': user.email,
-      'branch': _branchCtrl.text,
-      'activeWarehouseIndex': activeWarehouseIndex,
-      'warehouses': warehouses.map((w) => w.toMap()).toList(),
-      'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
-      'movements': movements.take(600).map((e) => e.toMap()).toList(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    if (_isMotherLockedByOther) {
+      _showSnack('التعديلات المباشرة محصورة بالهاتف الأم؛ استخدم طلبات التعديل.');
+      return;
+    }
+
+    try {
+      await FirebaseFirestore.instance.collection('account_vaults').doc(vaultId).set({
+        'ownerUid': user.uid,
+        'ownerEmail': user.email,
+        'branch': _branchCtrl.text,
+        'activeWarehouseIndex': activeWarehouseIndex,
+        'warehouses': warehouses.map((w) => w.toMap()).toList(),
+        'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
+        'movements': movements.take(600).map((e) => e.toMap()).toList(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (e) {
+      _showSnack('تعذر رفع التعديل للسحابة: $e');
+    }
   }
 
   Future<void> _fetchExchangeRateFromSpTodayOnly() async {
@@ -1010,6 +1269,15 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       ),
     );
     if (confirmed != true) return;
+
+    if (_currentUser != null && _isMotherLockedByOther) {
+      await _submitChangeRequest(
+        action: 'delete_item',
+        payload: {'id': item.id, 'name': item.name},
+      );
+      return;
+    }
+
     setState(() {
       currentWarehouse.items.removeWhere((p) => p.id == item.id);
     });
@@ -1185,23 +1453,36 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         .where((s) => s.isNotEmpty)
                         .toList();
 
+                    final updatedItem = item.copyWith(
+                      name: nameCtrl.text.trim(),
+                      code: codeCtrl.text.trim().isEmpty ? item.code : codeCtrl.text.trim(),
+                      unit: unit,
+                      quantity: qty,
+                      costPrice: cost,
+                      sellPrice: price,
+                      imageUrl: pickedImagePath,
+                      serialNumbers: serials,
+                      attributes: attrs,
+                    );
+
+                    if (_currentUser != null && _isMotherLockedByOther) {
+                      final m = updatedItem.toMap();
+                      m['qty'] = updatedItem.quantity.round();
+                      m['priceNewSyp'] = updatedItem.sellPrice;
+                      m['imagePath'] = updatedItem.imageUrl;
+                      await _submitChangeRequest(
+                        action: 'update_item',
+                        payload: m,
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      return;
+                    }
+
                     setState(() {
                       final idx =
                           currentWarehouse.items.indexWhere((p) => p.id == item.id);
                       if (idx != -1) {
-                        currentWarehouse.items[idx] = item.copyWith(
-                          name: nameCtrl.text.trim(),
-                          code: codeCtrl.text.trim().isEmpty
-                              ? item.code
-                              : codeCtrl.text.trim(),
-                          unit: unit,
-                          quantity: qty,
-                          costPrice: cost,
-                          sellPrice: price,
-                          imageUrl: pickedImagePath,
-                          serialNumbers: serials,
-                          attributes: attrs,
-                        );
+                        currentWarehouse.items[idx] = updatedItem;
                       }
                     });
                     await _persistAllState();
@@ -1383,8 +1664,21 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
                     if (qty <= 0) return;
 
-                    setState(() {
-                      if (target != null) {
+                    if (target != null) {
+                      if (_currentUser != null && _isMotherLockedByOther) {
+                        await _submitChangeRequest(
+                          action: 'restock',
+                          payload: {
+                            'id': target.id,
+                            'name': target.name,
+                            'addQty': qty,
+                          },
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        return;
+                      }
+
+                      setState(() {
                         final idx = currentWarehouse.items
                             .indexWhere((p) => p.id == target.id);
                         final newSerials = List<String>.from(target.serialNumbers);
@@ -1408,31 +1702,47 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                               : serialCtrl.text.trim(),
                           note: 'إدخال بضاعة',
                         );
-                      } else {
-                        if (nameCtrl.text.trim().isEmpty || price < 0) return;
-                        final attrs = <String, String>{};
-                        for (final entry in attrCtrls.entries) {
-                          final val = entry.value.text.trim();
-                          if (val.isNotEmpty) attrs[entry.key] = val;
-                        }
-                        final newItem = ProductItem(
-                          id: 'p_${DateTime.now().millisecondsSinceEpoch}',
-                          warehouseId: currentWarehouse.id,
-                          code: codeCtrl.text.trim().isEmpty
-                              ? nextCode
-                              : codeCtrl.text.trim(),
-                          barcode: attrs['barcode'] ?? '',
-                          name: nameCtrl.text.trim(),
-                          unit: unit,
-                          quantity: qty,
-                          costPrice: cost,
-                          sellPrice: price,
-                          imageUrl: pickedImagePath,
-                          serialNumbers: serialCtrl.text.trim().isEmpty
-                              ? const []
-                              : [serialCtrl.text.trim()],
-                          attributes: attrs,
+                      });
+                    } else {
+                      if (nameCtrl.text.trim().isEmpty || price < 0) return;
+                      final attrs = <String, String>{};
+                      for (final entry in attrCtrls.entries) {
+                        final val = entry.value.text.trim();
+                        if (val.isNotEmpty) attrs[entry.key] = val;
+                      }
+                      final newItem = ProductItem(
+                        id: 'p_${DateTime.now().millisecondsSinceEpoch}',
+                        warehouseId: currentWarehouse.id,
+                        code: codeCtrl.text.trim().isEmpty
+                            ? nextCode
+                            : codeCtrl.text.trim(),
+                        barcode: attrs['barcode'] ?? '',
+                        name: nameCtrl.text.trim(),
+                        unit: unit,
+                        quantity: qty,
+                        costPrice: cost,
+                        sellPrice: price,
+                        imageUrl: pickedImagePath,
+                        serialNumbers: serialCtrl.text.trim().isEmpty
+                            ? const []
+                            : [serialCtrl.text.trim()],
+                        attributes: attrs,
+                      );
+
+                      if (_currentUser != null && _isMotherLockedByOther) {
+                        final m = newItem.toMap();
+                        m['qty'] = newItem.quantity.round();
+                        m['priceNewSyp'] = newItem.sellPrice;
+                        m['imagePath'] = newItem.imageUrl;
+                        await _submitChangeRequest(
+                          action: 'add_item',
+                          payload: m,
                         );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        return;
+                      }
+
+                      setState(() {
                         currentWarehouse.items.add(newItem);
                         _recordMovement(
                           item: newItem,
@@ -1440,8 +1750,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           delta: qty,
                           note: 'إضافة صنف جديد',
                         );
-                      }
-                    });
+                      });
+                    }
+
                     await _persistAllState();
                     if (ctx.mounted) Navigator.pop(ctx);
                   },
@@ -1714,7 +2025,26 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
+  String _describeRequest(Map<String, dynamic> req) {
+    final action = (req['action'] ?? '').toString();
+    final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? {});
+    final requester = (req['requesterEmail'] ?? 'جهاز آخر').toString();
+    final name = (payload['name'] ?? payload['id'] ?? '').toString();
+
+    return switch (action) {
+      'add_item' => 'إضافة صنف: $name (من $requester)',
+      'update_item' => 'تعديل صنف: $name (من $requester)',
+      'delete_item' => 'حذف صنف: $name (من $requester)',
+      'restock' =>
+        'زيادة مخزون: $name (+${payload['addQty'] ?? 0}) (من $requester)',
+      _ => 'طلب تعديل من $requester',
+    };
+  }
+
   Widget _buildGoogleAccountTab() {
+    final canToggleMother =
+        _currentUser != null && !_isMotherLockedByOther && !_isUpdatingMotherLock;
+
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
@@ -1742,11 +2072,65 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         Card(
           child: SwitchListTile(
             title: const Text('هذا الجهاز هو الهاتف الأم (الأساسي)'),
-            subtitle: const Text('تعديلات الهاتف الأم تُعتمد وتُفرض على بقية الأجهزة'),
-            value: isMotherDevice,
-            onChanged: (val) => setState(() => isMotherDevice = val),
+            subtitle: Text(
+              _currentUser == null
+                  ? 'اربط حساب غوغل أولاً لتفعيل قفل الهاتف الأم'
+                  : _isMotherLockedByOther
+                      ? 'مقفّل: هاتف آخر على الحساب ذاته مفعّل كهاتف أم'
+                      : _isCurrentDeviceMother
+                          ? 'مفعّل على هذا الجهاز — التعديلات تُعتمد وتُفرض على الجميع'
+                          : 'غير مفعّل — يمكنك تفعيله مرة واحدة فقط للحساب',
+            ),
+            value: _isCurrentDeviceMother,
+            onChanged: canToggleMother ? (val) => _toggleMotherDeviceLock(val) : null,
           ),
         ),
+        if (_isCurrentDeviceMother) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'طلبات التعديل المعلّقة (${_pendingRequests.length})',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_pendingRequests.isEmpty)
+                    const Text('لا توجد طلبات تعديل بانتظار الموافقة.')
+                  else
+                    ..._pendingRequests.map((req) {
+                      final reqId = (req['id'] ?? '').toString();
+                      return Card(
+                        color: const Color(0xFFF9FBE7),
+                        child: ListTile(
+                          title: Text(_describeRequest(req)),
+                          subtitle: const Text('بانتظار موافقة الهاتف الأم'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.check_circle, color: Color(0xFF1B5E20)),
+                                tooltip: 'موافقة',
+                                onPressed: () => _reviewChangeRequest(reqId, true),
+                              ),
+                              IconButton(
+                                icon: Icon(Icons.cancel, color: Colors.red.shade700),
+                                tooltip: 'رفض',
+                                onPressed: () => _reviewChangeRequest(reqId, false),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
