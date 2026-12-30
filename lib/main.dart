@@ -44,7 +44,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
+      home: TeamHomeScreen(firebaseInitError: firebaseError),
     );
   }
 }
@@ -101,7 +101,7 @@ class WarehouseStore {
 
   static WarehouseStore fromMap(Map<String, dynamic> wMap) {
     final wId = (wMap['id'] ?? 'w').toString();
-    final rawItems = (wMap['items'] as List<dynamic>? ?? []);
+    final rawItems = (wMap['items'] as List<dynamic>? ?? const <dynamic>[]);
     return WarehouseStore(
       id: wId,
       name: (wMap['name'] ?? 'المخزن الرئيسي').toString(),
@@ -152,15 +152,15 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   User? _currentUser;
   String? _accountDocId;
-  Object? _teamSub;
-  Object? _authSub;
-  Object? _requestsSub;
+  StreamSubscription<DocumentSnapshot>>? _teamSub;
+  StreamSubscription<User?>? _authSub;
+  StreamSubscription<QuerySnapshot>>? _requestsSub;
 
   String _deviceId = '';
   String? _motherDeviceId;
   bool _isMotherLockedByOther = false;
   bool _isUpdatingMotherLock = false;
-  List> _pendingRequests = [];
+  List> _pendingRequests = >[];
 
   bool get _isCurrentDeviceMother =>
       _motherDeviceId != null &&
@@ -170,30 +170,23 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   late final TextEditingController _branchCtrl;
   String syncStatus = 'محلي (بياناتك محفوظة على الجهاز وتصمد بعد التحديث)';
 
-  final List<WarehouseStore> warehouses = [
+  final List<WarehouseStore> warehouses = <WarehouseStore>[
     WarehouseStore(
       id: 'w1',
       name: 'المخزن الرئيسي',
       branch: 'الفرع الرئيسي',
       vertical: BusinessVertical.general,
-      items: [],
+      items: <ProductItem>[],
     ),
   ];
   int activeWarehouseIndex = 0;
 
-  final List<InvoiceRecord> invoices = [];
-  final List<StockMovement> movements = [];
-  final List<InvoiceLine> _cartLines = [];
+  final List<InvoiceRecord> invoices = <InvoiceRecord>[];
+  final List<StockMovement> movements = <StockMovement>[];
+  final List<InvoiceLine> _cartLines = <InvoiceLine>[];
   int _nextInvoiceNumber = 1001;
 
   WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
-
-  void _cancelSub(Object? sub) {
-    if (sub == null) return;
-    try {
-      (sub as dynamic).cancel();
-    } catch (_) {}
-  }
 
   Future<String> _getOrCreateDeviceId() async {
     if (_deviceId.isNotEmpty) return _deviceId;
@@ -232,7 +225,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     try {
       final file = _localStoreFile(scopeKey);
       await file.parent.create(recursive: true);
-      final payload = {
+      final payload = <String, dynamic>{
         'branch': _branchCtrl.text,
         'activeWarehouseIndex': activeWarehouseIndex,
         'nextInvoiceNumber': _nextInvoiceNumber,
@@ -259,7 +252,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 name: 'المخزن الرئيسي',
                 branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
                 vertical: BusinessVertical.general,
-                items: [],
+                items: <ProductItem>[],
               ),
             );
           activeWarehouseIndex = 0;
@@ -298,8 +291,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           warehouses
             ..clear()
             ..addAll(parsed);
-          activeWarehouseIndex =
-              (data['activeWarehouseIndex'] as int? ?? 0).clamp(0, warehouses.length - 1);
+          final rawIdx = (data['activeWarehouseIndex'] as num?)?.toInt() ?? 0;
+          activeWarehouseIndex = rawIdx.clamp(0, warehouses.length - 1);
         }
       } else {
         warehouses
@@ -310,7 +303,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               name: 'المخزن الرئيسي',
               branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
               vertical: BusinessVertical.general,
-              items: [],
+              items: <ProductItem>[],
             ),
           );
         activeWarehouseIndex = 0;
@@ -334,7 +327,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         1000,
         (prev, inv) => inv.invoiceNumber > prev ? inv.invoiceNumber : prev,
       );
-      _nextInvoiceNumber = (data['nextInvoiceNumber'] as int?) ?? (maxNum + 1);
+      final parsedNext = (data['nextInvoiceNumber'] as num?)?.toInt();
+      _nextInvoiceNumber = parsedNext ?? (maxNum + 1);
       if (_nextInvoiceNumber <= maxNum) _nextInvoiceNumber = maxNum + 1;
     });
   }
@@ -343,8 +337,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void initState() {
     super.initState();
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
-    _getOrCreateDeviceId();
-    _loadLocalSnapshot(user: null);
+    unawaited(_getOrCreateDeviceId());
+    unawaited(_loadLocalSnapshot(user: null));
 
     if (widget.firebaseInitError != null) {
       syncStatus = 'وضع محلي فقط (محفوظ على الجهاز ضد التحديثات)';
@@ -353,8 +347,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         if (!mounted) return;
         await _getOrCreateDeviceId();
         setState(() => _currentUser = user);
-        _cancelSub(_teamSub);
-        _cancelSub(_requestsSub);
+        await _teamSub?.cancel();
+        await _requestsSub?.cancel();
         _teamSub = null;
         _requestsSub = null;
 
@@ -369,25 +363,25 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             _motherDeviceId = null;
             _isMotherLockedByOther = false;
             isMotherDevice = false;
-            _pendingRequests = [];
+            _pendingRequests = >[];
             syncStatus = 'وضع محلي غير مربوط — بياناتك محفوظة عند التحديث';
           });
         }
       });
     }
 
-    _fetchExchangeRateFromSpTodayOnly();
+    unawaited(_fetchExchangeRateFromSpTodayOnly());
     _rateTimer = Timer.periodic(
       const Duration(minutes: 5),
-      (_) => _fetchExchangeRateFromSpTodayOnly(),
+      (_) => unawaited(_fetchExchangeRateFromSpTodayOnly()),
     );
   }
 
   @override
   void dispose() {
-    _cancelSub(_authSub);
-    _cancelSub(_teamSub);
-    _cancelSub(_requestsSub);
+    unawaited(_authSub?.cancel());
+    unawaited(_teamSub?.cancel());
+    unawaited(_requestsSub?.cancel());
     _rateTimer?.cancel();
     _branchCtrl.dispose();
     super.dispose();
@@ -432,24 +426,24 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     try {
       final snap = await vaultRef.get();
       if (!snap.exists || snap.data() == null) {
-        final emptyWarehouses = [
+        final emptyWarehouses = <WarehouseStore>[
           WarehouseStore(
             id: 'w1',
             name: 'المخزن الرئيسي',
             branch: _branchCtrl.text.isEmpty ? 'الفرع الرئيسي' : _branchCtrl.text,
             vertical: BusinessVertical.general,
-            items: [],
+            items: <ProductItem>[],
           ),
         ];
-        await vaultRef.set({
+        await vaultRef.set(<String, dynamic>{
           'ownerUid': user.uid,
           'ownerEmail': user.email,
           'motherDeviceId': '',
           'branch': _branchCtrl.text,
           'activeWarehouseIndex': 0,
           'warehouses': emptyWarehouses.map((w) => w.toMap()).toList(),
-          'invoices': const [],
-          'movements': const [],
+          'invoices': const >[],
+          'movements': const >[],
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
       }
@@ -480,7 +474,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _subscribeToChangeRequests(String vaultId) {
-    _cancelSub(_requestsSub);
+    unawaited(_requestsSub?.cancel());
     _requestsSub = FirebaseFirestore.instance
         .collection('account_vaults')
         .doc(vaultId)
@@ -499,7 +493,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _subscribeToAccountVault(String vaultId, User user) {
-    _cancelSub(_teamSub);
+    unawaited(_teamSub?.cancel());
     setState(() {
       _accountDocId = vaultId;
       syncStatus = 'مستودع الحساب: ${user.email ?? vaultId}';
@@ -538,7 +532,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   : 'متزامن مع حساب غوغل (${user.email ?? user.uid})';
         });
       }
-    }, onError: (e) {
+    }, onError: (Object e) {
       if (mounted) setState(() => syncStatus = 'خطأ مزامنة: $e');
     });
   }
@@ -558,14 +552,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     try {
       await FirebaseFirestore.instance.runTransaction((tx) async {
         final snap = await tx.get(ref);
-        final data = snap.data() ?? {};
+        final data = snap.data() ?? <String, dynamic>{};
         final currentMother = (data['motherDeviceId'] ?? '').toString().trim();
 
         if (enable) {
           if (currentMother.isNotEmpty && currentMother != devId) {
             throw StateError('LOCKED_BY_OTHER');
           }
-          tx.set(ref, {
+          tx.set(ref, <String, dynamic>{
             'ownerUid': user.uid,
             'ownerEmail': user.email,
             'motherDeviceId': devId,
@@ -575,7 +569,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           if (currentMother.isNotEmpty && currentMother != devId) {
             throw StateError('NOT_OWNER_DEVICE');
           }
-          tx.set(ref, {
+          tx.set(ref, <String, dynamic>{
             'motherDeviceId': '',
             'updatedAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true));
@@ -615,7 +609,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           .collection('account_vaults')
           .doc(vaultId)
           .collection('change_requests')
-          .add({
+          .add(<String, dynamic>{
         'action': action,
         'warehouseId': currentWarehouse.id,
         'requesterDeviceId': devId,
@@ -645,7 +639,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         if (req == null || req['status'] != 'pending') return;
 
         if (!approve) {
-          tx.update(reqRef, {
+          tx.update(reqRef, <String, dynamic>{
             'status': 'rejected',
             'reviewedByDeviceId': _deviceId,
             'reviewedAt': FieldValue.serverTimestamp(),
@@ -654,8 +648,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         }
 
         final vaultSnap = await tx.get(vaultRef);
-        final data = vaultSnap.data() ?? {};
-        final rawWarehouses = (data['warehouses'] as List<dynamic>? ?? [])
+        final data = vaultSnap.data() ?? <String, dynamic>{};
+        final rawWarehouses = (data['warehouses'] as List<dynamic>? ?? const <dynamic>[])
             .whereType()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
@@ -664,13 +658,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         final wIdx = rawWarehouses.indexWhere((w) => w['id'] == wId);
         if (wIdx == -1) return;
 
-        final items = (rawWarehouses[wIdx]['items'] as List<dynamic>? ?? [])
+        final items = (rawWarehouses[wIdx]['items'] as List<dynamic>? ?? const <dynamic>[])
             .whereType()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
 
         final action = req['action']?.toString() ?? '';
-        final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? {});
+        final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? const <String, dynamic>{});
 
         if (action == 'add_item') {
           items.add(payload);
@@ -689,11 +683,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         }
 
         rawWarehouses[wIdx]['items'] = items;
-        tx.set(vaultRef, {
+        tx.set(vaultRef, <String, dynamic>{
           'warehouses': rawWarehouses,
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
-        tx.update(reqRef, {
+        tx.update(reqRef, <String, dynamic>{
           'status': 'approved',
           'reviewedByDeviceId': _deviceId,
           'reviewedAt': FieldValue.serverTimestamp(),
@@ -724,7 +718,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     }
 
     try {
-      await FirebaseFirestore.instance.collection('account_vaults').doc(vaultId).set({
+      await FirebaseFirestore.instance
+          .collection('account_vaults')
+          .doc(vaultId)
+          .set(<String, dynamic>{
         'ownerUid': user.uid,
         'ownerEmail': user.email,
         'branch': _branchCtrl.text,
@@ -744,7 +741,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     try {
       final res = await http.get(
         Uri.parse('https://sp-today.com/'),
-        headers: {'User-Agent': 'Mozilla/5.0 (Android 14; Mobile)'},
+        headers: <String, String>{'User-Agent': 'Mozilla/5.0 (Android 14; Mobile)'},
       ).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final cleanText = res.body
@@ -851,7 +848,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
     final serialCtrl = TextEditingController();
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('إضافة إلى الفاتورة: ${item.name}'),
@@ -927,7 +924,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final subtotal = _cartLines.fold(0.0, (s, l) => s + l.lineTotal);
     final paidCtrl = TextEditingController(text: subtotal.toStringAsFixed(1));
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
@@ -1123,7 +1120,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   void _showInvoicePreviewDialog(InvoiceRecord? rawInv) {
     final inv = rawInv;
     if (inv == null) return;
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('فاتورة #${inv.invoiceNumber} • ${inv.warehouseName}'),
@@ -1183,7 +1180,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final branchCtrl = TextEditingController(text: _branchCtrl.text);
     BusinessVertical selectedVertical = BusinessVertical.general;
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -1237,7 +1234,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         ? _branchCtrl.text
                         : branchCtrl.text.trim(),
                     vertical: selectedVertical,
-                    items: [],
+                    items: <ProductItem>[],
                   ));
                   activeWarehouseIndex = warehouses.length - 1;
                 });
@@ -1273,7 +1270,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     if (_currentUser != null && _isMotherLockedByOther) {
       await _submitChangeRequest(
         action: 'delete_item',
-        payload: {'id': item.id, 'name': item.name},
+        payload: <String, dynamic>{'id': item.id, 'name': item.name},
       );
       return;
     }
@@ -1300,12 +1297,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     UnitType unit = item.unit;
     String? pickedImagePath = item.imageUrl;
 
-    final attrCtrls = {
+    final attrCtrls = <String, TextEditingController>{
       for (final f in template.extraFields)
         f.key: TextEditingController(text: item.attributes[f.key] ?? ''),
     };
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
@@ -1519,12 +1516,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     UnitType unit = target?.unit ?? template.defaultUnit;
     String? pickedImagePath = target?.imageUrl;
 
-    final attrCtrls = {
+    final attrCtrls = <String, TextEditingController>{
       for (final f in template.extraFields)
         f.key: TextEditingController(text: target?.attributes[f.key] ?? ''),
     };
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
@@ -1668,7 +1665,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       if (_currentUser != null && _isMotherLockedByOther) {
                         await _submitChangeRequest(
                           action: 'restock',
-                          payload: {
+                          payload: <String, dynamic>{
                             'id': target.id,
                             'name': target.name,
                             'addQty': qty,
@@ -1724,8 +1721,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                         sellPrice: price,
                         imageUrl: pickedImagePath,
                         serialNumbers: serialCtrl.text.trim().isEmpty
-                            ? const []
-                            : [serialCtrl.text.trim()],
+                            ? const <String>[]
+                            : <String>[serialCtrl.text.trim()],
                         attributes: attrs,
                       );
 
@@ -1899,7 +1896,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   Widget _buildSalesAndReportsTab() {
     final wInvoices = invoices
-        .whereType<InvoiceRecord>()
         .where((inv) => inv.warehouseId == currentWarehouse.id)
         .toList();
     final summary = switch (_reportPeriodIndex) {
@@ -1922,11 +1918,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       children: [
         SegmentedButton<int>(
           segments: const [
-            ButtonSegment(value: 0, label: Text('يومي')),
-            ButtonSegment(value: 1, label: Text('أسبوعي')),
-            ButtonSegment(value: 2, label: Text('شهري')),
+            ButtonSegment<int>(value: 0, label: Text('يومي')),
+            ButtonSegment<int>(value: 1, label: Text('أسبوعي')),
+            ButtonSegment<int>(value: 2, label: Text('شهري')),
           ],
-          selected: {_reportPeriodIndex},
+          selected: <int>{_reportPeriodIndex},
           onSelectionChanged: (s) => setState(() => _reportPeriodIndex = s.first),
         ),
         const SizedBox(height: 10),
@@ -1996,7 +1992,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             labelText: 'الفرع الافتراضي',
             border: OutlineInputBorder(),
           ),
-          onChanged: (_) => _persistAllState(),
+          onChanged: (_) => unawaited(_persistAllState()),
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
@@ -2027,7 +2023,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   String _describeRequest(Map<String, dynamic> req) {
     final action = (req['action'] ?? '').toString();
-    final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? {});
+    final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? const <String, dynamic>{});
     final requester = (req['requesterEmail'] ?? 'جهاز آخر').toString();
     final name = (payload['name'] ?? payload['id'] ?? '').toString();
 
@@ -2082,7 +2078,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           : 'غير مفعّل — يمكنك تفعيله مرة واحدة فقط للحساب',
             ),
             value: _isCurrentDeviceMother,
-            onChanged: canToggleMother ? (val) => _toggleMotherDeviceLock(val) : null,
+            onChanged: canToggleMother ? (val) => unawaited(_toggleMotherDeviceLock(val)) : null,
           ),
         ),
         if (_isCurrentDeviceMother) ...[
@@ -2114,12 +2110,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                               IconButton(
                                 icon: const Icon(Icons.check_circle, color: Color(0xFF1B5E20)),
                                 tooltip: 'موافقة',
-                                onPressed: () => _reviewChangeRequest(reqId, true),
+                                onPressed: () => unawaited(_reviewChangeRequest(reqId, true)),
                               ),
                               IconButton(
                                 icon: Icon(Icons.cancel, color: Colors.red.shade700),
                                 tooltip: 'رفض',
-                                onPressed: () => _reviewChangeRequest(reqId, false),
+                                onPressed: () => unawaited(_reviewChangeRequest(reqId, false)),
                               ),
                             ],
                           ),
@@ -2137,7 +2133,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final tabs = [
+    final tabs = <String>[
       'المخزون والبيع',
       'الفواتير والتقارير',
       'المخازن والفرع',
@@ -2180,7 +2176,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       ),
                     )
                   : const Icon(Icons.refresh),
-              onPressed: _fetchExchangeRateFromSpTodayOnly,
+              onPressed: () => unawaited(_fetchExchangeRateFromSpTodayOnly()),
               tooltip: 'تحديث سعر الصرف',
             ),
           ],
