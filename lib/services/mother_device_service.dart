@@ -7,7 +7,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../security/pin_hasher.dart';
 
-
 enum MotherLockStatus { inactive, activeHere, lockedElsewhere }
 
 class MotherLockInfo {
@@ -100,12 +99,129 @@ class MotherDeviceService {
     return _deviceId;
   }
 
-  DocumentReference<Map<String, dynamic>> _vaultRef(String vaultId) {
+  DocumentReference> _vaultRef(String vaultId) {
     return _db.collection('account_vaults').doc(vaultId);
   }
 
+  CollectionReference> get _accessRequestsCol =>
+      _db.collection('access_requests');
+
   String _readString(Map<String, dynamic> data, String key) {
     return (data[key] ?? '').toString().trim();
+  }
+
+  String accessRequestDocId({required String uid, required String deviceId}) {
+    return '${uid}_$deviceId';
+  }
+
+  Stream<DocumentSnapshot>> watchAccessRequestForDevice({
+    required String uid,
+    required String deviceId,
+  }) {
+    return _accessRequestsCol
+        .doc(accessRequestDocId(uid: uid, deviceId: deviceId))
+        .snapshots(includeMetadataChanges: true);
+  }
+
+  Future<void> submitAccessRequest({
+    required User user,
+    required String deviceId,
+  }) async {
+    final docRef = _accessRequestsCol.doc(
+      accessRequestDocId(uid: user.uid, deviceId: deviceId),
+    );
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(docRef);
+      if (snap.exists) {
+        final status = _readString(snap.data() ?? const {}, 'status');
+        if (status == 'approved') return;
+      }
+      tx.set(
+        docRef,
+        <String, dynamic>{
+          'requesterUid': user.uid,
+          'requesterEmail': user.email ?? '',
+          'deviceId': deviceId,
+          'status': 'pending',
+          'createdAt': snap.exists
+              ? (snap.data()?['createdAt'] ?? FieldValue.serverTimestamp())
+              : FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    });
+  }
+
+  Stream<List>> watchPendingAccessRequests() {
+    return _accessRequestsCol
+        .where('status', isEqualTo: 'pending')
+        .snapshots()
+        .map((snap) {
+      final list = >[];
+      for (final d in snap.docs) {
+        final m = Map<String, dynamic>.from(d.data());
+        m['id'] = d.id;
+        list.add(m);
+      }
+      list.sort((a, b) {
+        final ta = a['createdAt'];
+        final tb = b['createdAt'];
+        final ma = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
+        final mb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
+        return mb.compareTo(ma);
+      });
+      return list;
+    });
+  }
+
+  Stream<List>> watchAllAccessRequests() {
+    return _accessRequestsCol.snapshots().map((snap) {
+      final list = >[];
+      for (final d in snap.docs) {
+        final m = Map<String, dynamic>.from(d.data());
+        m['id'] = d.id;
+        list.add(m);
+      }
+      list.sort((a, b) {
+        final ta = a['createdAt'];
+        final tb = b['createdAt'];
+        final ma = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
+        final mb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
+        return mb.compareTo(ma);
+      });
+      return list;
+    });
+  }
+
+  Future<void> reviewAccessRequest({
+    required String requestId,
+    required bool approve,
+    String role = 'staff',
+  }) async {
+    final reviewerUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final devId = await getOrCreateDeviceId();
+    final ref = _accessRequestsCol.doc(requestId);
+
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) return;
+      tx.set(
+        ref,
+        <String, dynamic>{
+          'status': approve ? 'approved' : 'rejected',
+          'role': approve ? role : 'none',
+          'reviewedByUid': reviewerUid,
+          'reviewedByDeviceId': devId,
+          'reviewedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    });
+  }
+
+  Future<void> deleteAccessRequest(String requestId) async {
+    await _accessRequestsCol.doc(requestId).delete();
   }
 
   Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
@@ -127,10 +243,10 @@ class MotherDeviceService {
     });
   }
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>
+  StreamSubscription<QuerySnapshot>>
       subscribePendingRequests({
     required String vaultId,
-    required void Function(List<Map<String, dynamic>> requests) onData,
+    required void Function(List> requests) onData,
     void Function(Object error)? onError,
   }) {
     return _vaultRef(vaultId)
@@ -139,7 +255,7 @@ class MotherDeviceService {
         .snapshots()
         .listen(
       (snap) {
-        final list = <Map<String, dynamic>>[];
+        final list = >[];
         for (final d in snap.docs) {
           final m = Map<String, dynamic>.from(d.data());
           m['id'] = d.id;
@@ -389,8 +505,8 @@ class MotherDeviceService {
     });
   }
 
-  List<Map<String, dynamic>> _extractMapList(dynamic raw) {
-    final out = <Map<String, dynamic>>[];
+  List> _extractMapList(dynamic raw) {
+    final out = >[];
     if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
