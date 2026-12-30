@@ -1,60 +1,148 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+enum MotherLockStatus { inactive, activeHere, lockedElsewhere }
+
+class MotherLockInfo {
+  final MotherLockStatus status;
+  final String motherDeviceId;
+  final String ownerUid;
+  final String ownerEmail;
+
+  const MotherLockInfo({
+    required this.status,
+    required this.motherDeviceId,
+    required this.ownerUid,
+    required this.ownerEmail,
+  });
+}
+
+class MotherLockException extends StateError {
+  final String code;
+
+  MotherLockException(this.code, String message) : super(message);
+
+  @override
+  String toString() => message;
+}
+
 class MotherDeviceService {
+  static const String _primaryFilesDir = '/data/data/com.team.app/files';
+  static const String _idFileName = 'taim_device_id.txt';
+
   final FirebaseFirestore _db;
   String _deviceId = '';
+  Future<String>? _pendingDeviceId;
+  bool _persisted = false;
 
   MotherDeviceService({FirebaseFirestore? db})
       : _db = db ?? FirebaseFirestore.instance;
 
   String get deviceId => _deviceId;
 
-  Future<String> getOrCreateDeviceId() async {
-    if (_deviceId.isNotEmpty) return _deviceId;
-    final file = File('/data/data/com.team.app/files/taim_device_id.txt');
-    try {
-      if (await file.exists()) {
-        final existing = (await file.readAsString()).trim();
-        if (existing.isNotEmpty) {
-          _deviceId = existing;
-          return _deviceId;
-        }
-      }
-      await file.parent.create(recursive: true);
-      final stamp = DateTime.now().millisecondsSinceEpoch;
-      _deviceId = 'dev_$stamp';
-      await file.writeAsString(_deviceId, flush: true);
-    } catch (_) {
-      final stamp = DateTime.now().millisecondsSinceEpoch;
-      _deviceId = 'dev_mem_$stamp';
+  Future<String> getOrCreateDeviceId() {
+    if (_deviceId.isNotEmpty && _persisted) {
+      return Future<String>.value(_deviceId);
     }
+    return _pendingDeviceId ??=
+        _loadDeviceId().whenComplete(() => _pendingDeviceId = null);
+  }
+
+  Future<String> _loadDeviceId() async {
+    final candidates = <String>[
+      _primaryFilesDir,
+      '${Directory.systemTemp.parent.path}/files',
+    ];
+
+    for (final dir in candidates) {
+      try {
+        final file = File('$dir/$_idFileName');
+        if (await file.exists()) {
+          final existing = (await file.readAsString()).trim();
+          if (existing.isNotEmpty) {
+            _persisted = true;
+            return _deviceId = existing;
+          }
+        }
+      } on FileSystemException {
+        continue;
+      }
+    }
+
+    if (_deviceId.isEmpty) {
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final suffix = Random.secure().nextInt(1 << 32).toRadixString(16);
+      _deviceId = 'dev_${stamp}_$suffix';
+    }
+
+    for (final dir in candidates) {
+      try {
+        final file = File('$dir/$_idFileName');
+        await file.parent.create(recursive: true);
+        await file.writeAsString(_deviceId, flush: true);
+        _persisted = true;
+        break;
+      } on FileSystemException {
+        continue;
+      }
+    }
+
     return _deviceId;
   }
 
-  StreamSubscription<QuerySnapshot>>
+  DocumentReference<Map<String, dynamic>> _vaultRef(String vaultId) {
+    return _db.collection('account_vaults').doc(vaultId);
+  }
+
+  String _readString(Map<String, dynamic> data, String key) {
+    return (data[key] ?? '').toString().trim();
+  }
+
+  Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
+    final devId = await getOrCreateDeviceId();
+    yield* _vaultRef(vaultId).snapshots().map((snap) {
+      final data = snap.data() ?? <String, dynamic>{};
+      final mother = _readString(data, 'motherDeviceId');
+      final status = mother.isEmpty
+          ? MotherLockStatus.inactive
+          : mother == devId
+              ? MotherLockStatus.activeHere
+              : MotherLockStatus.lockedElsewhere;
+      return MotherLockInfo(
+        status: status,
+        motherDeviceId: mother,
+        ownerUid: _readString(data, 'ownerUid'),
+        ownerEmail: _readString(data, 'ownerEmail'),
+      );
+    });
+  }
+
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>
       subscribePendingRequests({
     required String vaultId,
-    required void Function(List> requests) onData,
+    required void Function(List<Map<String, dynamic>> requests) onData,
+    void Function(Object error)? onError,
   }) {
-    return _db
-        .collection('account_vaults')
-        .doc(vaultId)
+    return _vaultRef(vaultId)
         .collection('change_requests')
         .where('status', isEqualTo: 'pending')
         .snapshots()
-        .listen((snap) {
-      final list = >[];
-      for (final d in snap.docs) {
-        final m = Map<String, dynamic>.from(d.data());
-        m['id'] = d.id;
-        list.add(m);
-      }
-      onData(list);
-    });
+        .listen(
+      (snap) {
+        final list = <Map<String, dynamic>>[];
+        for (final d in snap.docs) {
+          final m = Map<String, dynamic>.from(d.data());
+          m['id'] = d.id;
+          list.add(m);
+        }
+        onData(list);
+      },
+      onError: (Object error) => onError?.call(error),
+    );
   }
 
   Future<String> toggleLock({
@@ -63,45 +151,91 @@ class MotherDeviceService {
     required bool enable,
   }) async {
     final devId = await getOrCreateDeviceId();
-    final ref = _db.collection('account_vaults').doc(vaultId);
+    if (enable && !_persisted) {
+      throw MotherLockException(
+        'DEVICE_ID_NOT_SAVED',
+        'تعذّر حفظ معرّف الجهاز، لذلك لم يتم تفعيل الهاتف الأم.',
+      );
+    }
+    final ref = _vaultRef(vaultId);
 
-    await _db.runTransaction((tx) async {
+    final rejection = await _db.runTransaction<String>((tx) async {
       final snap = await tx.get(ref);
       final data = snap.data() ?? <String, dynamic>{};
-      final currentMother = (data['motherDeviceId'] ?? '').toString().trim();
+      final currentMother = _readString(data, 'motherDeviceId');
 
-      if (enable) {
-        if (currentMother.isNotEmpty && currentMother != devId) {
-          throw StateError('LOCKED_BY_OTHER');
-        }
-        tx.set(
-          ref,
-          <String, dynamic>{
-            'ownerUid': user.uid,
-            'ownerEmail': user.email,
-            'motherDeviceId': devId,
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        );
-      } else {
-        if (currentMother.isNotEmpty && currentMother != devId) {
-          throw StateError('NOT_OWNER_DEVICE');
-        }
-        tx.set(
-          ref,
-          <String, dynamic>{
-            'motherDeviceId': '',
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        );
+      if (enable && currentMother.isNotEmpty && currentMother != devId) {
+        return 'LOCKED_BY_OTHER';
       }
+      if (!enable && currentMother != devId) {
+        return 'NOT_OWNER_DEVICE';
+      }
+
+      tx.set(
+        ref,
+        <String, dynamic>{
+          'ownerUid': user.uid,
+          'ownerEmail': user.email ?? '',
+          'motherDeviceId': enable ? devId : '',
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+      return '';
     });
+
+    if (rejection == 'LOCKED_BY_OTHER') {
+      throw MotherLockException(
+        rejection,
+        'رُفض التفعيل: يوجد هاتف أم آخر مفعّل لهذا الحساب.',
+      );
+    }
+    if (rejection == 'NOT_OWNER_DEVICE') {
+      throw MotherLockException(
+        rejection,
+        'رُفض الإلغاء: لا يمكن فك القفل إلا من الهاتف الأم نفسه.',
+      );
+    }
 
     return enable
         ? 'تم تفعيل هذا الهاتف كهاتف أم وحُجب التفعيل عن باقي الأجهزة.'
         : 'تم إلغاء قفل الهاتف الأم.';
+  }
+
+  Future<String> forceUnlock({
+    required User user,
+    required String vaultId,
+  }) async {
+    final ref = _vaultRef(vaultId);
+
+    final allowed = await _db.runTransaction<bool>((tx) async {
+      final snap = await tx.get(ref);
+      final data = snap.data() ?? <String, dynamic>{};
+      final ownerUid = _readString(data, 'ownerUid');
+
+      if (ownerUid.isNotEmpty && ownerUid != user.uid) return false;
+
+      tx.set(
+        ref,
+        <String, dynamic>{
+          'ownerUid': user.uid,
+          'ownerEmail': user.email ?? '',
+          'motherDeviceId': '',
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+      return true;
+    });
+
+    if (!allowed) {
+      throw MotherLockException(
+        'NOT_OWNER_ACCOUNT',
+        'رُفض فك القفل: سجّل الدخول بحساب مالك الهاتف الأم.',
+      );
+    }
+
+    return 'تم فك قفل الهاتف الأم إدارياً. يمكنك الآن تفعيل جهاز جديد.';
   }
 
   Future<void> submitChangeRequest({
@@ -112,9 +246,7 @@ class MotherDeviceService {
     required Map<String, dynamic> payload,
   }) async {
     final devId = await getOrCreateDeviceId();
-    await _db
-        .collection('account_vaults')
-        .doc(vaultId)
+    await _vaultRef(vaultId)
         .collection('change_requests')
         .add(<String, dynamic>{
       'action': action,
@@ -133,10 +265,10 @@ class MotherDeviceService {
     required bool approve,
   }) async {
     final devId = await getOrCreateDeviceId();
-    final vaultRef = _db.collection('account_vaults').doc(vaultId);
+    final vaultRef = _vaultRef(vaultId);
     final reqRef = vaultRef.collection('change_requests').doc(reqId);
 
-    await _db.runTransaction((tx) async {
+    await _db.runTransaction<void>((tx) async {
       final reqSnap = await tx.get(reqRef);
       final req = reqSnap.data();
       if (req == null || req['status'] != 'pending') return;
@@ -195,8 +327,8 @@ class MotherDeviceService {
     });
   }
 
-  List> _extractMapList(dynamic raw) {
-    final out = >[];
+  List<Map<String, dynamic>> _extractMapList(dynamic raw) {
+    final out = <Map<String, dynamic>>[];
     if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
