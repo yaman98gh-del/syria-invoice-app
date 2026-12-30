@@ -11,6 +11,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:team_app/models/erp_models.dart';
+import 'package:team_app/services/mother_device_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,7 +45,7 @@ class TeamApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF1B5E20),
         scaffoldBackgroundColor: const Color(0xFFF4F6F8),
       ),
-      home: TeamHomeScreen(firebaseInitError: firebaseError),
+      home: TeamHomeScreen(firebaseInitError: firebaseInitError),
     );
   }
 }
@@ -139,6 +140,7 @@ class TeamHomeScreen extends StatefulWidget {
 class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final ImagePicker _picker = ImagePicker();
   final GoogleSignIn _googleSignIn = GoogleSignIn();
+  final MotherDeviceService _motherService = MotherDeviceService();
 
   int _selectedTab = 0;
   int _reportPeriodIndex = 0;
@@ -190,22 +192,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   Future<String> _getOrCreateDeviceId() async {
     if (_deviceId.isNotEmpty) return _deviceId;
-    final file = File('/data/data/team_app/files/taim_device_id.txt');
-    try {
-      if (await file.exists()) {
-        final existing = (await file.readAsString()).trim();
-        if (existing.isNotEmpty) {
-          _deviceId = existing;
-          return _deviceId;
-        }
-      }
-      await file.parent.create(recursive: true);
-      _deviceId =
-          'dev_${DateTime.now().millisecondsSinceEpoch}_${identityHashCode(this)}';
-      await file.writeAsString(_deviceId, flush: true);
-    } catch (_) {
-      _deviceId = 'dev_mem_${identityHashCode(this)}';
-    }
+    _deviceId = await _motherService.getOrCreateDeviceId();
     return _deviceId;
   }
 
@@ -475,21 +462,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   void _subscribeToChangeRequests(String vaultId) {
     unawaited(_requestsSub?.cancel());
-    _requestsSub = FirebaseFirestore.instance
-        .collection('account_vaults')
-        .doc(vaultId)
-        .collection('change_requests')
-        .where('status', isEqualTo: 'pending')
-        .snapshots()
-        .listen((snap) {
-      if (!mounted) return;
-      final list = snap.docs.map((d) {
-        final m = Map<String, dynamic>.from(d.data());
-        m['id'] = d.id;
-        return m;
-      }).toList();
-      setState(() => _pendingRequests = list);
-    }, onError: (_) {});
+    _requestsSub = _motherService.subscribePendingRequests(
+      vaultId: vaultId,
+      onData: (list) {
+        if (!mounted) return;
+        setState(() => _pendingRequests = list);
+      },
+    );
   }
 
   void _subscribeToAccountVault(String vaultId, User user) {
@@ -545,41 +524,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       return;
     }
 
-    final devId = await _getOrCreateDeviceId();
-    final ref = FirebaseFirestore.instance.collection('account_vaults').doc(vaultId);
-
     setState(() => _isUpdatingMotherLock = true);
     try {
-      await FirebaseFirestore.instance.runTransaction((tx) async {
-        final snap = await tx.get(ref);
-        final data = snap.data() ?? <String, dynamic>{};
-        final currentMother = (data['motherDeviceId'] ?? '').toString().trim();
-
-        if (enable) {
-          if (currentMother.isNotEmpty && currentMother != devId) {
-            throw StateError('LOCKED_BY_OTHER');
-          }
-          tx.set(ref, <String, dynamic>{
-            'ownerUid': user.uid,
-            'ownerEmail': user.email,
-            'motherDeviceId': devId,
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-        } else {
-          if (currentMother.isNotEmpty && currentMother != devId) {
-            throw StateError('NOT_OWNER_DEVICE');
-          }
-          tx.set(ref, <String, dynamic>{
-            'motherDeviceId': '',
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-        }
-      });
-      _showSnack(
-        enable
-            ? 'تم تفعيل هذا الهاتف كهاتف أم وحُجب التفعيل عن باقي الأجهزة.'
-            : 'تم إلغاء قفل الهاتف الأم.',
+      final msg = await _motherService.toggleLock(
+        user: user,
+        vaultId: vaultId,
+        enable: enable,
       );
+      _showSnack(msg);
     } on StateError catch (e) {
       if (e.message == 'LOCKED_BY_OTHER') {
         _showSnack('الهاتف الأم مفعّل على جهاز آخر ولا يمكن تفعيله هنا.');
@@ -603,21 +555,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       _showSnack('اربط حساب غوغل لإرسال طلب تعديل للهاتف الأم.');
       return;
     }
-    final devId = await _getOrCreateDeviceId();
     try {
-      await FirebaseFirestore.instance
-          .collection('account_vaults')
-          .doc(vaultId)
-          .collection('change_requests')
-          .add(<String, dynamic>{
-        'action': action,
-        'warehouseId': currentWarehouse.id,
-        'requesterDeviceId': devId,
-        'requesterEmail': user.email ?? '',
-        'status': 'pending',
-        'payload': payload,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      await _motherService.submitChangeRequest(
+        user: user,
+        vaultId: vaultId,
+        warehouseId: currentWarehouse.id,
+        action: action,
+        payload: payload,
+      );
       _showSnack('تم إرسال طلب التعديل إلى الهاتف الأم للموافقة.');
     } catch (e) {
       _showSnack('تعذر إرسال الطلب: $e');
@@ -628,71 +573,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final vaultId = _accountDocId;
     if (vaultId == null || !_isCurrentDeviceMother) return;
 
-    final db = FirebaseFirestore.instance;
-    final vaultRef = db.collection('account_vaults').doc(vaultId);
-    final reqRef = vaultRef.collection('change_requests').doc(reqId);
-
     try {
-      await db.runTransaction((tx) async {
-        final reqSnap = await tx.get(reqRef);
-        final req = reqSnap.data();
-        if (req == null || req['status'] != 'pending') return;
-
-        if (!approve) {
-          tx.update(reqRef, <String, dynamic>{
-            'status': 'rejected',
-            'reviewedByDeviceId': _deviceId,
-            'reviewedAt': FieldValue.serverTimestamp(),
-          });
-          return;
-        }
-
-        final vaultSnap = await tx.get(vaultRef);
-        final data = vaultSnap.data() ?? <String, dynamic>{};
-        final rawWarehouses = (data['warehouses'] as List<dynamic>? ?? const <dynamic>[])
-            .whereType()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-
-        final wId = (req['warehouseId'] ?? 'w1').toString();
-        final wIdx = rawWarehouses.indexWhere((w) => w['id'] == wId);
-        if (wIdx == -1) return;
-
-        final items = (rawWarehouses[wIdx]['items'] as List<dynamic>? ?? const <dynamic>[])
-            .whereType()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-
-        final action = req['action']?.toString() ?? '';
-        final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? const <String, dynamic>{});
-
-        if (action == 'add_item') {
-          items.add(payload);
-        } else if (action == 'update_item') {
-          final idx = items.indexWhere((p) => p['id'] == payload['id']);
-          if (idx != -1) items[idx] = payload;
-        } else if (action == 'delete_item') {
-          items.removeWhere((p) => p['id'] == payload['id']);
-        } else if (action == 'restock') {
-          final idx = items.indexWhere((p) => p['id'] == payload['id']);
-          if (idx != -1) {
-            final oldQty = (items[idx]['quantity'] as num?)?.toDouble() ?? 0;
-            final addQty = (payload['addQty'] as num?)?.toDouble() ?? 0;
-            items[idx]['quantity'] = oldQty + addQty;
-          }
-        }
-
-        rawWarehouses[wIdx]['items'] = items;
-        tx.set(vaultRef, <String, dynamic>{
-          'warehouses': rawWarehouses,
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
-        tx.update(reqRef, <String, dynamic>{
-          'status': 'approved',
-          'reviewedByDeviceId': _deviceId,
-          'reviewedAt': FieldValue.serverTimestamp(),
-        });
-      });
+      await _motherService.reviewChangeRequest(
+        vaultId: vaultId,
+        reqId: reqId,
+        approve: approve,
+      );
       _showSnack(
         approve
             ? 'تمت الموافقة على التعديل وتعميمه على جميع الأجهزة.'
@@ -2023,7 +1909,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   String _describeRequest(Map<String, dynamic> req) {
     final action = (req['action'] ?? '').toString();
-    final payload = Map<String, dynamic>.from(req['payload'] as Map? ?? const <String, dynamic>{});
+    final payload =
+        Map<String, dynamic>.from(req['payload'] as Map? ?? const <String, dynamic>{});
     final requester = (req['requesterEmail'] ?? 'جهاز آخر').toString();
     final name = (payload['name'] ?? payload['id'] ?? '').toString();
 
