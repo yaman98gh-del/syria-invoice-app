@@ -156,66 +156,84 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Fix remaining 6 exact lines in Dart files
+      - name: Repair mangled Dart generics (safe pass)
         run: |
           set -euo pipefail
           python3 - << 'PY'
+          import re
           from pathlib import Path
 
           lt = chr(60)
           gt = chr(62)
           map_t = f"Map{lt}String, dynamic{gt}"
           list_map_t = f"List{lt}{map_t}{gt}"
+          list_str_t = f"List{lt}String{gt}"
+          list_dyn_t = f"List{lt}dynamic{gt}"
 
-          main_path = Path("lib/main.dart")
-          if main_path.exists():
-              t = main_path.read_text(encoding="utf-8")
-              t = t.replace(
-                  "home: TeamHomeScreen(firebaseInitError: firebaseError),",
-                  "home: TeamHomeScreen(firebaseInitError: firebaseInitError),",
-              )
-              t = t.replace(
-                  f"{list_map_t} _pendingRequests = List{list_map_t}[];",
-                  f"{list_map_t} _pendingRequests = {list_map_t}[];",
-              )
-              t = t.replace(
-                  f"_pendingRequests = List{list_map_t}[];",
-                  f"_pendingRequests = {list_map_t}[];",
-              )
-              t = t.replace(
-                  f"'invoices': const List{list_map_t}[],",
-                  f"'invoices': const {list_map_t}[],",
-              )
-              t = t.replace(
-                  f"'movements': const List{list_map_t}[],",
-                  f"'movements': const {list_map_t}[],",
-              )
-              t = t.replace(
-                  f"'invoices': const >[],",
-                  f"'invoices': const {list_map_t}[],",
-              )
-              t = t.replace(
-                  f"'movements': const >[],",
-                  f"'movements': const {list_map_t}[],",
-              )
-              t = t.replace(
-                  f"{list_map_t} _pendingRequests = >[];",
-                  f"{list_map_t} _pendingRequests = {list_map_t}[];",
-              )
-              t = t.replace(
-                  "_pendingRequests = >[];",
-                  f"_pendingRequests = {list_map_t}[];",
-              )
-              main_path.write_text(t, encoding="utf-8")
+          def fix_file(path: Path, is_main: bool) -> None:
+              if not path.exists():
+                  return
+              text = path.read_text(encoding="utf-8")
+              orig = text
 
-          svc_path = Path("lib/services/mother_device_service.dart")
-          if svc_path.exists():
-              s = svc_path.read_text(encoding="utf-8")
-              s = s.replace("final list = >[];", f"final list = {list_map_t}[];")
-              s = s.replace("final out = >[];", f"final out = {list_map_t}[];")
-              s = s.replace(f"final list = List{list_map_t}[];", f"final list = {list_map_t}[];")
-              s = s.replace(f"final out = List{list_map_t}[];", f"final out = {list_map_t}[];")
-              svc_path.write_text(s, encoding="utf-8")
+              # إصلاح Import في بداية الملف فقط
+              text = re.sub(r"^Import\b", "import", text, flags=re.MULTILINE)
+
+              # إصلاح أنواع StreamSubscription المكسورة
+              text = re.sub(
+                  rf"StreamSubscription{lt}DocumentSnapshot{gt}\s*{gt}\s*\?",
+                  f"StreamSubscription{lt}DocumentSnapshot{lt}{map_t}{gt}{gt}?",
+                  text,
+              )
+              text = re.sub(
+                  rf"StreamSubscription{lt}QuerySnapshot{gt}\s*{gt}",
+                  f"StreamSubscription{lt}QuerySnapshot{lt}{map_t}{gt}{gt}",
+                  text,
+              )
+
+              # إصلاح List> و List قبل ( أو [ أو معامل
+              text = re.sub(rf"\bList{gt}\s+(?=[A-Za-z_])", f"{list_map_t} ", text)
+              text = re.sub(rf"\bList{gt}\s*(?=\))", list_map_t, text)
+              text = re.sub(rf"\bList{gt}\s*\[", f"{list_map_t}[", text)
+
+              # إصلاح >[] و const >[]
+              text = re.sub(rf"\bconst\s+{gt}\s*\[\s*\]", f"const {list_map_t}[]", text)
+              text = re.sub(rf"(?<=[=:\s]){gt}\s*\[\s*\]", f"{list_map_t}[]", text)
+
+              # إصلاح as List المكسورة
+              text = re.sub(rf"\bas\s+List(?=\s*[;,\)\]])", f" as {list_dyn_t}", text)
+
+              if is_main:
+                  # إصلاح whereType المكسورة مع الحفاظ على الأنواع
+                  text = re.sub(
+                      r"\.whereType\s*\(\s*\)\s*\.map\(([^)]*InvoiceRecord[^)]*)\)",
+                      r".map(\1).whereType<InvoiceRecord>()",
+                      text,
+                  )
+                  text = re.sub(
+                      r"\.whereType\s*\(\s*\)\s*\.map\(([^)]*StockMovement[^)]*)\)",
+                      r".map(\1).whereType<StockMovement>()",
+                      text,
+                  )
+                  # إصلاح serialNumbers إذا كانت List<Object>
+                  text = re.sub(
+                      rf"serialNumbers\s*:\s*List{lt}Object{gt}\s*\[",
+                      f"serialNumbers: {list_str_t}[",
+                      text,
+                  )
+                  # إصلاح num إلى int في التعيينات المباشرة إن وُجدت
+                  text = re.sub(
+                      r"(\b\w*(?:Count|Index|Total|Qty|Quantity)\w*\s*=\s*)([^;]+\.toDouble\(\))",
+                      r"\1(\2).round()",
+                      text,
+                  )
+
+              if text != orig:
+                  path.write_text(text, encoding="utf-8")
+                  print(f"Patched {path}")
+
+          fix_file(Path("lib/main.dart"), is_main=True)
+          fix_file(Path("lib/services/mother_device_service.dart"), is_main=False)
           PY
 
       - name: Analyze app code
