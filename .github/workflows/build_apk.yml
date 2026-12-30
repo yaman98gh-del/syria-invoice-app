@@ -156,15 +156,47 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Inspect lib/main.dart before analyze
+      - name: Repair mangled Dart generics (temporary guard)
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          from pathlib import Path
+
+          targets = [
+              Path("lib/main.dart"),
+              Path("lib/services/mother_device_service.dart"),
+          ]
+          replacements = [
+              ("StreamSubscription<DocumentSnapshot>>?", "StreamSubscription<DocumentSnapshot>>?"),
+              ("StreamSubscription<QuerySnapshot>>?", "StreamSubscription<QuerySnapshot>>?"),
+              ("List> _pendingRequests = >[];", "List> _pendingRequests = >[];"),
+              ("'invoices': const >[],", "'invoices': const >[],"),
+              ("'movements': const >[],", "'movements': const >[],"),
+              (".whereType().map(", ".whereType().map("),
+          ]
+          for p in targets:
+              if not p.exists():
+                  continue
+              text = p.read_text(encoding="utf-8")
+              orig = text
+              for old, new in replacements:
+                  text = text.replace(old, new)
+              if text != orig:
+                  p.write_text(text, encoding="utf-8")
+                  print(f"Repaired {p}")
+          PY
+
+      - name: Inspect Dart files before analyze
         run: |
           set -euo pipefail
           test -f lib/main.dart
           echo "HEAD: $(git rev-parse HEAD)"
-          echo "Lines: $(wc -l < lib/main.dart)"
-          head -n 5 lib/main.dart
-          echo "--- around 147-152 ---"
-          nl -ba lib/main.dart | sed -n '142,156p' || true
+          echo "main.dart lines: $(wc -l < lib/main.dart)"
+          if [ -f lib/services/mother_device_service.dart ]; then
+            echo "mother_device_service.dart lines: $(wc -l < lib/services/mother_device_service.dart)"
+          else
+            echo "WARNING: lib/services/mother_device_service.dart missing"
+          fi
 
       - name: Analyze app code
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
