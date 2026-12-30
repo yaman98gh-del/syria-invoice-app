@@ -5,8 +5,6 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-import '../security/pin_hasher.dart';
-
 enum MotherLockStatus { inactive, activeHere, lockedElsewhere }
 
 class MotherLockInfo {
@@ -35,9 +33,6 @@ class MotherLockException extends StateError {
 class MotherDeviceService {
   static const String _primaryFilesDir = '/data/data/com.team.app/files';
   static const String _idFileName = 'taim_device_id.txt';
-
-  static const int maxPinAttempts = 5;
-  static const Duration pinLockout = Duration(minutes: 15);
 
   final FirebaseFirestore _db;
   String _deviceId = '';
@@ -99,129 +94,12 @@ class MotherDeviceService {
     return _deviceId;
   }
 
-  DocumentReference> _vaultRef(String vaultId) {
+  DocumentReference<Map<String, dynamic>> _vaultRef(String vaultId) {
     return _db.collection('account_vaults').doc(vaultId);
   }
 
-  CollectionReference> get _accessRequestsCol =>
-      _db.collection('access_requests');
-
   String _readString(Map<String, dynamic> data, String key) {
     return (data[key] ?? '').toString().trim();
-  }
-
-  String accessRequestDocId({required String uid, required String deviceId}) {
-    return '${uid}_$deviceId';
-  }
-
-  Stream<DocumentSnapshot>> watchAccessRequestForDevice({
-    required String uid,
-    required String deviceId,
-  }) {
-    return _accessRequestsCol
-        .doc(accessRequestDocId(uid: uid, deviceId: deviceId))
-        .snapshots(includeMetadataChanges: true);
-  }
-
-  Future<void> submitAccessRequest({
-    required User user,
-    required String deviceId,
-  }) async {
-    final docRef = _accessRequestsCol.doc(
-      accessRequestDocId(uid: user.uid, deviceId: deviceId),
-    );
-    await _db.runTransaction<void>((tx) async {
-      final snap = await tx.get(docRef);
-      if (snap.exists) {
-        final status = _readString(snap.data() ?? const {}, 'status');
-        if (status == 'approved') return;
-      }
-      tx.set(
-        docRef,
-        <String, dynamic>{
-          'requesterUid': user.uid,
-          'requesterEmail': user.email ?? '',
-          'deviceId': deviceId,
-          'status': 'pending',
-          'createdAt': snap.exists
-              ? (snap.data()?['createdAt'] ?? FieldValue.serverTimestamp())
-              : FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        },
-        SetOptions(merge: true),
-      );
-    });
-  }
-
-  Stream<List>> watchPendingAccessRequests() {
-    return _accessRequestsCol
-        .where('status', isEqualTo: 'pending')
-        .snapshots()
-        .map((snap) {
-      final list = >[];
-      for (final d in snap.docs) {
-        final m = Map<String, dynamic>.from(d.data());
-        m['id'] = d.id;
-        list.add(m);
-      }
-      list.sort((a, b) {
-        final ta = a['createdAt'];
-        final tb = b['createdAt'];
-        final ma = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
-        final mb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
-        return mb.compareTo(ma);
-      });
-      return list;
-    });
-  }
-
-  Stream<List>> watchAllAccessRequests() {
-    return _accessRequestsCol.snapshots().map((snap) {
-      final list = >[];
-      for (final d in snap.docs) {
-        final m = Map<String, dynamic>.from(d.data());
-        m['id'] = d.id;
-        list.add(m);
-      }
-      list.sort((a, b) {
-        final ta = a['createdAt'];
-        final tb = b['createdAt'];
-        final ma = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
-        final mb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
-        return mb.compareTo(ma);
-      });
-      return list;
-    });
-  }
-
-  Future<void> reviewAccessRequest({
-    required String requestId,
-    required bool approve,
-    String role = 'staff',
-  }) async {
-    final reviewerUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    final devId = await getOrCreateDeviceId();
-    final ref = _accessRequestsCol.doc(requestId);
-
-    await _db.runTransaction<void>((tx) async {
-      final snap = await tx.get(ref);
-      if (!snap.exists) return;
-      tx.set(
-        ref,
-        <String, dynamic>{
-          'status': approve ? 'approved' : 'rejected',
-          'role': approve ? role : 'none',
-          'reviewedByUid': reviewerUid,
-          'reviewedByDeviceId': devId,
-          'reviewedAt': FieldValue.serverTimestamp(),
-        },
-        SetOptions(merge: true),
-      );
-    });
-  }
-
-  Future<void> deleteAccessRequest(String requestId) async {
-    await _accessRequestsCol.doc(requestId).delete();
   }
 
   Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
@@ -243,10 +121,10 @@ class MotherDeviceService {
     });
   }
 
-  StreamSubscription<QuerySnapshot>>
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>
       subscribePendingRequests({
     required String vaultId,
-    required void Function(List> requests) onData,
+    required void Function(List<Map<String, dynamic>> requests) onData,
     void Function(Object error)? onError,
   }) {
     return _vaultRef(vaultId)
@@ -255,7 +133,7 @@ class MotherDeviceService {
         .snapshots()
         .listen(
       (snap) {
-        final list = >[];
+        final list = <Map<String, dynamic>>[];
         for (final d in snap.docs) {
           final m = Map<String, dynamic>.from(d.data());
           m['id'] = d.id;
@@ -271,7 +149,6 @@ class MotherDeviceService {
     required User user,
     required String vaultId,
     required bool enable,
-    String? pin,
   }) async {
     final devId = await getOrCreateDeviceId();
     if (enable && !_persisted) {
@@ -280,15 +157,7 @@ class MotherDeviceService {
         'تعذّر حفظ معرّف الجهاز، لذلك لم يتم تفعيل الهاتف الأم.',
       );
     }
-    if (enable && !PinHasher.isValid(pin ?? '')) {
-      throw MotherLockException(
-        'INVALID_PIN',
-        'رمز الحماية يجب أن يكون من 6 إلى 12 رقماً.',
-      );
-    }
     final ref = _vaultRef(vaultId);
-    final salt = enable ? PinHasher.newSalt() : '';
-    final pinHash = enable ? PinHasher.hash(pin!, salt) : '';
 
     final rejection = await _db.runTransaction<String>((tx) async {
       final snap = await tx.get(ref);
@@ -308,10 +177,6 @@ class MotherDeviceService {
           'ownerUid': user.uid,
           'ownerEmail': user.email ?? '',
           'motherDeviceId': enable ? devId : '',
-          if (enable) 'unlockPinHash': pinHash,
-          if (enable) 'unlockPinSalt': salt,
-          if (enable) 'pinFailedCount': 0,
-          if (enable) 'pinLockedUntil': 0,
           'updatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
@@ -337,50 +202,18 @@ class MotherDeviceService {
         : 'تم إلغاء قفل الهاتف الأم.';
   }
 
-  Future<bool> hasUnlockPin({required String vaultId}) async {
-    final snap = await _vaultRef(vaultId).get(
-      const GetOptions(source: Source.server),
-    );
-    final data = snap.data() ?? <String, dynamic>{};
-    return _readString(data, 'unlockPinHash').isNotEmpty;
-  }
-
   Future<String> forceUnlock({
     required User user,
     required String vaultId,
-    String pin = '',
   }) async {
     final ref = _vaultRef(vaultId);
 
-    final outcome = await _db.runTransaction<String>((tx) async {
+    final allowed = await _db.runTransaction<bool>((tx) async {
       final snap = await tx.get(ref);
       final data = snap.data() ?? <String, dynamic>{};
       final ownerUid = _readString(data, 'ownerUid');
 
-      if (ownerUid.isNotEmpty && ownerUid != user.uid) {
-        return 'NOT_OWNER_ACCOUNT';
-      }
-
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final lockedUntil = (data['pinLockedUntil'] as num?)?.toInt() ?? 0;
-      if (now < lockedUntil) return 'TOO_MANY_ATTEMPTS';
-
-      final storedHash = _readString(data, 'unlockPinHash');
-      final salt = _readString(data, 'unlockPinSalt');
-      if (storedHash.isNotEmpty && PinHasher.hash(pin, salt) != storedHash) {
-        final failed = ((data['pinFailedCount'] as num?)?.toInt() ?? 0) + 1;
-        final block = failed >= maxPinAttempts;
-        tx.set(
-          ref,
-          <String, dynamic>{
-            'pinFailedCount': block ? 0 : failed,
-            'pinLockedUntil':
-                block ? now + pinLockout.inMilliseconds : 0,
-          },
-          SetOptions(merge: true),
-        );
-        return block ? 'TOO_MANY_ATTEMPTS' : 'WRONG_PIN';
-      }
+      if (ownerUid.isNotEmpty && ownerUid != user.uid) return false;
 
       tx.set(
         ref,
@@ -388,32 +221,21 @@ class MotherDeviceService {
           'ownerUid': user.uid,
           'ownerEmail': user.email ?? '',
           'motherDeviceId': '',
-          'pinFailedCount': 0,
-          'pinLockedUntil': 0,
           'updatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
       );
-      return '';
+      return true;
     });
 
-    if (outcome == 'NOT_OWNER_ACCOUNT') {
+    if (!allowed) {
       throw MotherLockException(
-        outcome,
+        'NOT_OWNER_ACCOUNT',
         'رُفض فك القفل: سجّل الدخول بحساب مالك الهاتف الأم.',
       );
     }
-    if (outcome == 'WRONG_PIN') {
-      throw MotherLockException(outcome, 'رمز الحماية غير صحيح.');
-    }
-    if (outcome == 'TOO_MANY_ATTEMPTS') {
-      throw MotherLockException(
-        outcome,
-        'محاولات خاطئة كثيرة. أعد المحاولة بعد 15 دقيقة.',
-      );
-    }
 
-    return 'تم فك قفل الهاتف الأم إدارياً.';
+    return 'تم فك قفل الهاتف الأم إدارياً. يمكنك الآن تفعيل جهاز جديد.';
   }
 
   Future<void> submitChangeRequest({
@@ -505,8 +327,8 @@ class MotherDeviceService {
     });
   }
 
-    List> _extractMapList(dynamic raw) {
-    final out = >[];
+  List<Map<String, dynamic>> _extractMapList(dynamic raw) {
+    final out = <Map<String, dynamic>>[];
     if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
