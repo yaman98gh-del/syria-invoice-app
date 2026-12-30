@@ -821,7 +821,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     );
   }
 
-  void _showInvoicePreviewDialog(InvoiceRecord inv) {
+  void _showInvoicePreviewDialog(InvoiceRecord? rawInv) {
+    final inv = rawInv;
+    if (inv == null) return;
     final paymentLabel = inv.paymentMethod.label;
     final subtotalText = formatMoney(inv.subtotal);
     final discountText = formatMoney(inv.discount);
@@ -1529,8 +1531,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   Widget _buildSalesAndReportsTab() {
-    final wInvoices =
-        invoices.where((inv) => inv.warehouseId == currentWarehouse.id).toList();
+    final wInvoices = invoices
+        .whereType<InvoiceRecord>()
+        .where((inv) => inv.warehouseId == currentWarehouse.id)
+        .toList();
     final summary = switch (_reportPeriodIndex) {
       1 => StoreAnalyticsEngine.last7DaysSummary(
           invoices,
