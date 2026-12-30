@@ -192,10 +192,10 @@ class MotherDeviceService {
         'reviewedAt': FieldValue.serverTimestamp(),
       });
     });
-  }
+  } 
 
-  List> _extractMapList(dynamic raw) {
-    final out = >[];
+List> _extractMapList(dynamic raw) {
+final out = >[];
     if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
