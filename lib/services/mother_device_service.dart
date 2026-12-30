@@ -35,7 +35,8 @@ class MotherDeviceService {
     return _deviceId;
   }
 
-  StreamSubscription<QuerySnapshot>> subscribePendingRequests({
+  StreamSubscription<QuerySnapshot>>
+      subscribePendingRequests({
     required String vaultId,
     required void Function(List> requests) onData,
   }) {
@@ -192,10 +193,10 @@ class MotherDeviceService {
         'reviewedAt': FieldValue.serverTimestamp(),
       });
     });
-  } 
+  }
 
-List> _extractMapList(dynamic raw) {
-final out = >[];
+  List> _extractMapList(dynamic raw) {
+    final out = >[];
     if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
