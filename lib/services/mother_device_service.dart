@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-import 'pin_hasher.dart';
+import '../security/pin_hasher.dart';
 
 typedef VaultMap = Map<String, dynamic>;
 typedef VaultList = List<VaultMap>;
@@ -130,8 +130,7 @@ class MotherDeviceService {
     });
   }
 
-  StreamSubscription<VaultQuery>
-      subscribePendingRequests({
+  StreamSubscription<VaultQuery> subscribePendingRequests({
     required String vaultId,
     required void Function(VaultList requests) onData,
     void Function(Object error)? onError,
@@ -253,8 +252,7 @@ class MotherDeviceService {
           ref,
           <String, dynamic>{
             'pinFailedCount': block ? 0 : failed,
-            'pinLockedUntil':
-                block ? now + pinLockout.inMilliseconds : 0,
+            'pinLockedUntil': block ? now + pinLockout.inMilliseconds : 0,
           },
           SetOptions(merge: true),
         );
