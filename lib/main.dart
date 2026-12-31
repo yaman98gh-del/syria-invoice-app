@@ -19,6 +19,9 @@ import 'services/mother_device_service.dart';
 
 typedef VaultMap = Map<String, dynamic>;
 typedef VaultList = List<VaultMap>;
+typedef AuthSub = StreamSubscription<User?>;
+typedef VaultSub = StreamSubscription<DocumentSnapshot<VaultMap>>;
+typedef MotherSub = StreamSubscription<MotherLockInfo>;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -52,8 +55,8 @@ class TeamApp extends StatelessWidget {
         ],
         theme: appSettings.themeData,
         home: ActivationGate(
-          firebaseInitError: firebaseInitError,
-          child: TeamHomeScreen(firebaseInitError: firebaseInitError),
+          firebaseInitError: firebaseError,
+          child: TeamHomeScreen(firebaseInitError: firebaseError),
         ),
       ),
     );
@@ -159,9 +162,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   int _reportPeriodIndex = 0;
   bool showInNewSyp = true;
   late final MotherDeviceService _motherService;
-  StreamSubscription<MotherLockInfo>? _motherSub;
-  StreamSubscription<DocumentSnapshot>>? _vaultSub;
-  StreamSubscription<User?>? _authSub;
+  MotherSub? _motherSub;
+  VaultSub? _vaultSub;
+  AuthSub? _authSub;
   MotherLockInfo? _motherInfo;
   String? _motherError;
   bool isLoading = false;
