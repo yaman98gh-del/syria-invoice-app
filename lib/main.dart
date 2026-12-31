@@ -55,8 +55,8 @@ class TeamApp extends StatelessWidget {
         ],
         theme: appSettings.themeData,
         home: ActivationGate(
-          firebaseInitError: firebaseError,
-          child: TeamHomeScreen(firebaseInitError: firebaseError),
+          firebaseInitError: firebaseInitError,
+          child: TeamHomeScreen(firebaseInitError: firebaseInitError),
         ),
       ),
     );
