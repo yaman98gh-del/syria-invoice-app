@@ -97,6 +97,15 @@ class MotherDeviceService {
     return _db.collection('access_requests');
   }
 
+  bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
   Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
     final myDeviceId = await getOrCreateDeviceId();
     yield* _vaultRef(vaultId).snapshots().map((snap) {
@@ -179,7 +188,9 @@ class MotherDeviceService {
           'motherUpdatedAt': FieldValue.serverTimestamp(),
         };
         if (pin != null && pin.isNotEmpty) {
-          payload['motherPinHash'] = PinHasher.hash(pin);
+          final salt = PinHasher.newSalt();
+          payload['motherPinSalt'] = salt;
+          payload['motherPinHash'] = PinHasher.hash(pin, salt);
         }
         tx.set(ref, payload, SetOptions(merge: true));
       } else {
@@ -221,8 +232,16 @@ class MotherDeviceService {
     }
 
     final savedHash = (data['motherPinHash'] ?? '').toString();
+    final savedSalt = (data['motherPinSalt'] ?? '').toString();
     if (savedHash.isNotEmpty) {
-      if (!PinHasher.verify(pin, savedHash)) {
+      if (savedSalt.isEmpty || !PinHasher.isValid(pin)) {
+        throw const MotherLockException(
+          'WRONG_PIN',
+          'رمز الحماية غير صحيح.',
+        );
+      }
+      final candidateHash = PinHasher.hash(pin, savedSalt);
+      if (!_constantTimeEquals(candidateHash, savedHash)) {
         throw const MotherLockException(
           'WRONG_PIN',
           'رمز الحماية غير صحيح.',
