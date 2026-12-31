@@ -263,6 +263,7 @@ class MotherDeviceService {
   Future<void> submitAccessRequest({
     required User user,
     String vaultId = '',
+    String deviceName = '',
   }) async {
     final deviceId = await getOrCreateDeviceId();
     final targetVaultId = vaultId.isNotEmpty ? vaultId : 'acc_${user.uid}';
@@ -273,6 +274,7 @@ class MotherDeviceService {
         'requesterUid': user.uid,
         'requesterEmail': user.email ?? '',
         'deviceId': deviceId,
+        'deviceName': deviceName,
         'vaultId': targetVaultId,
         'status': 'pending',
         'requestedAt': FieldValue.serverTimestamp(),
@@ -312,8 +314,8 @@ class MotherDeviceService {
       list.add(row);
     }
     list.sort((a, b) {
-      final ta = a['requestedAt'];
-      final tb = b['requestedAt'];
+      final ta = a['requestedAt'] ?? a['updatedAt'];
+      final tb = b['requestedAt'] ?? b['updatedAt'];
       if (ta is Timestamp && tb is Timestamp) return tb.compareTo(ta);
       return 0;
     });
