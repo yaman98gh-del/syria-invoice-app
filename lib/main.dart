@@ -119,7 +119,7 @@ class WarehouseStore {
       address: (wMap['address'] ?? '').toString(),
       invoiceFooterNote:
           (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
-      items: rawItems.whereType().map((i) {
+      items: rawItems.whereType>().map((i) {
         final itemMap = Map<String, dynamic>.from(i);
         if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
           itemMap['sellPrice'] = itemMap['priceNewSyp'];
@@ -192,6 +192,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   int _nextInvoiceNumber = 1001;
 
   WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
+
+  String get _activeVaultId {
+    final docId = _accountDocId;
+    if (docId != null && docId.isNotEmpty) return docId;
+    final user = _currentUser;
+    if (user != null) return 'acc_${user.uid}';
+    return '';
+  }
 
   void _cancelSub(Object? sub) {
     if (sub == null) return;
@@ -276,7 +284,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       }
       if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
         final parsed = rawWarehouses
-            .whereType()
+            .whereType>()
             .map((entry) =>
                 WarehouseStore.fromMap(Map<String, dynamic>.from(entry)))
             .toList();
@@ -2163,6 +2171,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   Widget _buildGoogleAccountTab() {
+    final vaultId = _activeVaultId;
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
@@ -2198,12 +2207,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         const SettingsCard(),
         ValueListenableBuilder<bool>(
           valueListenable: ActivationGate.isAdmin,
-          builder: (context, isAdmin, _) => isAdmin
+          builder: (context, isAdmin, _) => isAdmin && vaultId.isNotEmpty
               ? Column(
                   children: [
                     const SizedBox(height: 8),
                     StreamBuilder<List>>(
-                      stream: _motherService.watchPendingAccessRequests(),
+                      stream: _motherService.watchPendingAccessRequests(
+                          vaultId: vaultId),
                       builder: (context, snap) {
                         final pendingCount = snap.data?.length ?? 0;
                         return Card(
@@ -2222,7 +2232,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                               context,
                               MaterialPageRoute<void>(
                                 builder: (_) => AccessRequestsAdminScreen(
-                                    service: _motherService),
+                                  service: _motherService,
+                                  vaultId: vaultId,
+                                ),
                               ),
                             ),
                           ),
@@ -2419,7 +2431,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
 class AccessRequestsAdminScreen extends StatelessWidget {
   final MotherDeviceService service;
-  const AccessRequestsAdminScreen({super.key, required this.service});
+  final String vaultId;
+  const AccessRequestsAdminScreen({
+    super.key,
+    required this.service,
+    required this.vaultId,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -2428,13 +2445,13 @@ class AccessRequestsAdminScreen extends StatelessWidget {
         title: Text(tr('طلبات دخول الحسابات', 'Account access requests')),
       ),
       body: StreamBuilder<List>>(
-        stream: service.watchAllAccessRequests(),
+        stream: service.watchAllAccessRequests(vaultId: vaultId),
         builder: (context, snap) {
           if (snap.hasError) {
             return Center(
                 child: Text(tr('تعذر التحميل.', 'Could not load.')));
           }
-          final requests = snap.data ?? const [];
+          final requests = snap.data ?? const >[];
           if (requests.isEmpty) {
             return Center(
               child: Text(tr('لا توجد طلبات دخول حالياً.',
@@ -2476,7 +2493,10 @@ class AccessRequestsAdminScreen extends StatelessWidget {
                             onPressed: status == 'approved'
                                 ? null
                                 : () => service.reviewAccessRequest(
-                                    requestId: reqId, approve: true),
+                                      vaultId: vaultId,
+                                      requestId: reqId,
+                                      approve: true,
+                                    ),
                             icon: const Icon(Icons.check),
                             label: Text(tr('اعتماد', 'Approve')),
                           ),
@@ -2484,12 +2504,18 @@ class AccessRequestsAdminScreen extends StatelessWidget {
                             onPressed: status == 'rejected'
                                 ? null
                                 : () => service.reviewAccessRequest(
-                                    requestId: reqId, approve: false),
+                                      vaultId: vaultId,
+                                      requestId: reqId,
+                                      approve: false,
+                                    ),
                             icon: const Icon(Icons.close),
                             label: Text(tr('رفض', 'Reject')),
                           ),
                           IconButton(
-                            onPressed: () => service.deleteAccessRequest(reqId),
+                            onPressed: () => service.deleteAccessRequest(
+                              vaultId: vaultId,
+                              requestId: reqId,
+                            ),
                             icon: Icon(Icons.delete_outline,
                                 color: Colors.red.shade700),
                             tooltip: tr('حذف الطلب', 'Delete request'),
