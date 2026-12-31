@@ -39,9 +39,11 @@ class _ActivationGateState extends State<ActivationGate> {
   StreamSubscription<JsonMap?>? _accessSub;
   StreamSubscription<MotherLockInfo>? _motherSub;
   StreamSubscription<JsonList>? _pendingSub;
+
   User? _user;
   String _deviceId = '';
   String? _ownerUid;
+  MotherLockStatus _motherStatus = MotherLockStatus.inactive;
   JsonMap? _activation;
   JsonMap? _access;
   List<JsonMap> _pending = <JsonMap>[];
@@ -55,21 +57,29 @@ class _ActivationGateState extends State<ActivationGate> {
 
   bool get _isOwner => _user != null && _ownerUid == _user!.uid;
 
+  bool get _isMotherHere => _motherStatus == MotherLockStatus.activeHere;
+
   bool get _allowed {
-    if (_isOwner) return true;
-    if (_user == null || _ownerUid == null) return false;
+    final user = _user;
+    if (user == null) return false;
+    if (_ownerUid == user.uid) return true;
+    if (_ownerUid == null) return false;
     if (_activation?['status'] == 'revoked') return false;
-    final access = _access?['status'];
-    if (access == 'rejected') return false;
-    if (access == 'approved' && _accountActive) return true;
+    final accessStatus = _access?['status'];
+    if (accessStatus == 'rejected') return false;
+    if (accessStatus == 'approved' && _accountActive) return true;
     return _activation?['status'] == 'approved';
   }
 
-  bool get _canRequest =>
-      _activationChecked &&
-      (_activation == null ||
-          (_accountActive &&
-              (_access == null || _access?['status'] == 'rejected')));
+  bool get _canRequest {
+    final user = _user;
+    if (user == null || !_activationChecked) return false;
+    if (_activation?['status'] == 'revoked') return false;
+    final accessStatus = _access?['status'];
+    if (accessStatus == 'pending' || accessStatus == 'approved') return false;
+    if (_activation == null) return true;
+    return accessStatus == null || accessStatus == 'rejected';
+  }
 
   DocumentReference<JsonMap> get _deviceRef => FirebaseFirestore.instance
       .collection('device_activations')
@@ -87,6 +97,9 @@ class _ActivationGateState extends State<ActivationGate> {
     _ownerSub?.cancel();
     _deviceSub?.cancel();
     _accountSub?.cancel();
+    _ownerSub = null;
+    _deviceSub = null;
+    _accountSub = null;
     _cancelVaultStreams();
   }
 
@@ -94,9 +107,12 @@ class _ActivationGateState extends State<ActivationGate> {
     _accessSub?.cancel();
     _motherSub?.cancel();
     _pendingSub?.cancel();
+    _accessSub = null;
+    _motherSub = null;
     _pendingSub = null;
     _access = null;
     _pending = <JsonMap>[];
+    _motherStatus = MotherLockStatus.inactive;
   }
 
   Future<void> _onUser(User? user) async {
@@ -154,6 +170,7 @@ class _ActivationGateState extends State<ActivationGate> {
   }
 
   void _listenToVault() {
+    if (_user == null || _deviceId.isEmpty) return;
     _cancelVaultStreams();
     final vaultId = _vaultId;
 
@@ -167,8 +184,8 @@ class _ActivationGateState extends State<ActivationGate> {
       _refresh();
     });
 
-    _motherSub =
-        _service.watchMotherLock(vaultId: vaultId).listen((info) {
+    _motherSub = _service.watchMotherLock(vaultId: vaultId).listen((info) {
+      _motherStatus = info.status;
       if (info.status != MotherLockStatus.activeHere) {
         _pendingSub?.cancel();
         _pendingSub = null;
@@ -182,7 +199,14 @@ class _ActivationGateState extends State<ActivationGate> {
         _pending = requests;
         _refresh();
       }, onError: (Object _) {});
-    }, onError: (Object _) {});
+      _refresh();
+    }, onError: (Object _) {
+      _motherStatus = MotherLockStatus.inactive;
+      _pendingSub?.cancel();
+      _pendingSub = null;
+      _pending = <JsonMap>[];
+      _refresh();
+    });
   }
 
   void _fail(Object error) {
@@ -198,7 +222,7 @@ class _ActivationGateState extends State<ActivationGate> {
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ActivationGate.isAdmin.value = _isOwner;
+      ActivationGate.isAdmin.value = _isOwner || _isMotherHere;
       if (!_allowed) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
@@ -218,6 +242,7 @@ class _ActivationGateState extends State<ActivationGate> {
   }
 
   Future<void> _signIn() => _run(() async {
+        _error = null;
         final account = await GoogleSignIn().signIn();
         if (account == null) return;
         final auth = await account.authentication;
@@ -230,24 +255,28 @@ class _ActivationGateState extends State<ActivationGate> {
       });
 
   Future<void> _request() => _run(() async {
+        final user = _user;
+        if (user == null) return;
         _error = null;
         if (_activation == null) {
           final code = 100000 + Random.secure().nextInt(900000);
           await _deviceRef.set(<String, dynamic>{
             'deviceId': _deviceId,
-            'uid': _user!.uid,
-            'email': _user!.email ?? '',
+            'uid': user.uid,
+            'email': user.email ?? '',
             'code': '$code',
             'status': 'pending',
             'requestedAt': FieldValue.serverTimestamp(),
           });
         }
-        if (_accountActive) {
-          await _service.submitAccessRequest(user: _user!, vaultId: _vaultId);
-        }
+        await _service.submitAccessRequest(
+          user: user,
+          vaultId: _vaultId,
+        );
       });
 
   Future<void> _review(String requestId, bool approve) => _run(() async {
+        if (_user == null || !_isMotherHere) return;
         await _service.reviewAccessRequest(
           vaultId: _vaultId,
           requestId: requestId,
@@ -256,6 +285,7 @@ class _ActivationGateState extends State<ActivationGate> {
       });
 
   Future<void> _signOut() => _run(() async {
+        _cancelUserStreams();
         await GoogleSignIn().signOut();
         await FirebaseAuth.instance.signOut();
       });
@@ -270,7 +300,9 @@ class _ActivationGateState extends State<ActivationGate> {
 
   Widget _buildRequestCard() {
     final request = _pending.first;
-    final requestId = request['id'].toString();
+    final requestId = (request['id'] ?? '').toString();
+    final email = (request['requesterEmail'] ?? '').toString();
+    final deviceId = (request['deviceId'] ?? '').toString();
     return Card(
       margin: const EdgeInsets.all(12),
       child: Padding(
@@ -283,8 +315,9 @@ class _ActivationGateState extends State<ActivationGate> {
                   'New device access request (${_pending.length})'),
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
-            Text('${request['requesterEmail']}\n${request['deviceId']}',
-                textAlign: TextAlign.center),
+            const SizedBox(height: 4),
+            Text('$email\n$deviceId', textAlign: TextAlign.center),
+            const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
@@ -306,12 +339,13 @@ class _ActivationGateState extends State<ActivationGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (_allowed) {
+    final user = _user;
+    if (_allowed && user != null) {
       return Stack(
-        key: ValueKey(_user!.uid),
+        key: ValueKey(user.uid),
         children: [
           Positioned.fill(child: widget.child),
-          if (_pending.isNotEmpty)
+          if (_isMotherHere && _pending.isNotEmpty)
             Align(
               alignment: Alignment.bottomCenter,
               child: SafeArea(child: _buildRequestCard()),
@@ -321,28 +355,28 @@ class _ActivationGateState extends State<ActivationGate> {
     }
 
     final status = _activation?['status'];
+    final accessStatus = _access?['status'];
     final String message;
     if (widget.firebaseInitError != null) {
       message = tr('Firebase غير مهيأ على هذا البناء.',
           'Firebase is not configured in this build.');
-    } else if (_user == null) {
+    } else if (user == null) {
       message = tr('سجّل الدخول لتفعيل هذه النسخة.',
           'Sign in to activate this copy.');
-    } else if (_activation?['status'] != 'revoked' &&
-        _access?['status'] == 'pending') {
+    } else if (status == 'revoked') {
+      message = tr('أوقف المالك تفعيل هذا الجهاز.',
+          'The owner has revoked this device.');
+    } else if (accessStatus == 'pending') {
       message = tr(
-          'بانتظار موافقة الهاتف الأم أو المالك (${_activation?['code']})',
-          'Waiting for the mother phone or owner (${_activation?['code']})');
-    } else if (_access?['status'] == 'rejected') {
+          'بانتظار موافقة الهاتف الأم فقط (${_activation?['code'] ?? ''})',
+          'Waiting for mother phone approval only (${_activation?['code'] ?? ''})');
+    } else if (accessStatus == 'rejected') {
       message = tr('رفض الهاتف الأم طلب هذا الجهاز.',
           'The mother phone rejected this device.');
     } else if (status == 'pending') {
       message = tr(
-          'بانتظار موافقة المالك. أرسل له الرمز: ${_activation?['code']}',
-          'Waiting for owner approval. Send them this code: ${_activation?['code']}');
-    } else if (status == 'revoked') {
-      message = tr('أوقف المالك تفعيل هذا الجهاز.',
-          'The owner has revoked this device.');
+          'بانتظار موافقة المالك. أرسل له الرمز: ${_activation?['code'] ?? ''}',
+          'Waiting for owner approval. Send them this code: ${_activation?['code'] ?? ''}');
     } else if (_ownerUid == null || !_activationChecked) {
       message = tr('جارٍ التحقق من التفعيل...', 'Checking activation...');
     } else {
@@ -358,14 +392,17 @@ class _ActivationGateState extends State<ActivationGate> {
               const Icon(Icons.lock_person, size: 56),
               const SizedBox(height: 12),
               Text(message, textAlign: TextAlign.center),
-              if (_error != null) Text(_error!, textAlign: TextAlign.center),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, textAlign: TextAlign.center),
+              ],
               const SizedBox(height: 12),
-              if (widget.firebaseInitError == null && _user == null)
+              if (widget.firebaseInitError == null && user == null)
                 FilledButton(
                   onPressed: _busy ? null : _signIn,
                   child: Text(tr('الدخول بحساب Google', 'Sign in with Google')),
                 ),
-              if (_user != null) ...[
+              if (user != null) ...[
                 if (_canRequest)
                   FilledButton(
                     onPressed: _busy ? null : _request,
@@ -376,7 +413,7 @@ class _ActivationGateState extends State<ActivationGate> {
                   child: Text(tr('تبديل الحساب', 'Switch account')),
                 ),
                 SelectableText(
-                  '${_user!.email}\nUID: ${_user!.uid}',
+                  '${user.email}\nUID: ${user.uid}',
                   textAlign: TextAlign.center,
                   textDirection: TextDirection.ltr,
                 ),
