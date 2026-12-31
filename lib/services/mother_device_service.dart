@@ -5,6 +5,12 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'pin_hasher.dart';
+
+typedef VaultMap = Map<String, dynamic>;
+typedef VaultList = List<VaultMap>;
+typedef VaultQuery = QuerySnapshot<VaultMap>;
+
 enum MotherLockStatus { inactive, activeHere, lockedElsewhere }
 
 class MotherLockInfo {
@@ -33,6 +39,9 @@ class MotherLockException extends StateError {
 class MotherDeviceService {
   static const String _primaryFilesDir = '/data/data/com.team.app/files';
   static const String _idFileName = 'taim_device_id.txt';
+
+  static const int maxPinAttempts = 5;
+  static const Duration pinLockout = Duration(minutes: 15);
 
   final FirebaseFirestore _db;
   String _deviceId = '';
@@ -94,11 +103,11 @@ class MotherDeviceService {
     return _deviceId;
   }
 
-  DocumentReference<Map<String, dynamic>> _vaultRef(String vaultId) {
+  DocumentReference<VaultMap> _vaultRef(String vaultId) {
     return _db.collection('account_vaults').doc(vaultId);
   }
 
-  String _readString(Map<String, dynamic> data, String key) {
+  String _readString(VaultMap data, String key) {
     return (data[key] ?? '').toString().trim();
   }
 
@@ -121,10 +130,10 @@ class MotherDeviceService {
     });
   }
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>
+  StreamSubscription<VaultQuery>
       subscribePendingRequests({
     required String vaultId,
-    required void Function(List<Map<String, dynamic>> requests) onData,
+    required void Function(VaultList requests) onData,
     void Function(Object error)? onError,
   }) {
     return _vaultRef(vaultId)
@@ -132,15 +141,7 @@ class MotherDeviceService {
         .where('status', isEqualTo: 'pending')
         .snapshots()
         .listen(
-      (snap) {
-        final list = <Map<String, dynamic>>[];
-        for (final d in snap.docs) {
-          final m = Map<String, dynamic>.from(d.data());
-          m['id'] = d.id;
-          list.add(m);
-        }
-        onData(list);
-      },
+      (snap) => onData(_docsToList(snap)),
       onError: (Object error) => onError?.call(error),
     );
   }
@@ -149,6 +150,7 @@ class MotherDeviceService {
     required User user,
     required String vaultId,
     required bool enable,
+    String? pin,
   }) async {
     final devId = await getOrCreateDeviceId();
     if (enable && !_persisted) {
@@ -157,7 +159,15 @@ class MotherDeviceService {
         'تعذّر حفظ معرّف الجهاز، لذلك لم يتم تفعيل الهاتف الأم.',
       );
     }
+    if (enable && !PinHasher.isValid(pin ?? '')) {
+      throw MotherLockException(
+        'INVALID_PIN',
+        'رمز الحماية يجب أن يكون من 6 إلى 12 رقماً.',
+      );
+    }
     final ref = _vaultRef(vaultId);
+    final salt = enable ? PinHasher.newSalt() : '';
+    final pinHash = enable ? PinHasher.hash(pin!, salt) : '';
 
     final rejection = await _db.runTransaction<String>((tx) async {
       final snap = await tx.get(ref);
@@ -177,6 +187,10 @@ class MotherDeviceService {
           'ownerUid': user.uid,
           'ownerEmail': user.email ?? '',
           'motherDeviceId': enable ? devId : '',
+          if (enable) 'unlockPinHash': pinHash,
+          if (enable) 'unlockPinSalt': salt,
+          if (enable) 'pinFailedCount': 0,
+          if (enable) 'pinLockedUntil': 0,
           'updatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
@@ -202,18 +216,50 @@ class MotherDeviceService {
         : 'تم إلغاء قفل الهاتف الأم.';
   }
 
+  Future<bool> hasUnlockPin({required String vaultId}) async {
+    final snap = await _vaultRef(vaultId).get(
+      const GetOptions(source: Source.server),
+    );
+    final data = snap.data() ?? <String, dynamic>{};
+    return _readString(data, 'unlockPinHash').isNotEmpty;
+  }
+
   Future<String> forceUnlock({
     required User user,
     required String vaultId,
+    String pin = '',
   }) async {
     final ref = _vaultRef(vaultId);
 
-    final allowed = await _db.runTransaction<bool>((tx) async {
+    final outcome = await _db.runTransaction<String>((tx) async {
       final snap = await tx.get(ref);
       final data = snap.data() ?? <String, dynamic>{};
       final ownerUid = _readString(data, 'ownerUid');
 
-      if (ownerUid.isNotEmpty && ownerUid != user.uid) return false;
+      if (ownerUid.isNotEmpty && ownerUid != user.uid) {
+        return 'NOT_OWNER_ACCOUNT';
+      }
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final lockedUntil = (data['pinLockedUntil'] as num?)?.toInt() ?? 0;
+      if (now < lockedUntil) return 'TOO_MANY_ATTEMPTS';
+
+      final storedHash = _readString(data, 'unlockPinHash');
+      final salt = _readString(data, 'unlockPinSalt');
+      if (storedHash.isNotEmpty && PinHasher.hash(pin, salt) != storedHash) {
+        final failed = ((data['pinFailedCount'] as num?)?.toInt() ?? 0) + 1;
+        final block = failed >= maxPinAttempts;
+        tx.set(
+          ref,
+          <String, dynamic>{
+            'pinFailedCount': block ? 0 : failed,
+            'pinLockedUntil':
+                block ? now + pinLockout.inMilliseconds : 0,
+          },
+          SetOptions(merge: true),
+        );
+        return block ? 'TOO_MANY_ATTEMPTS' : 'WRONG_PIN';
+      }
 
       tx.set(
         ref,
@@ -221,21 +267,32 @@ class MotherDeviceService {
           'ownerUid': user.uid,
           'ownerEmail': user.email ?? '',
           'motherDeviceId': '',
+          'pinFailedCount': 0,
+          'pinLockedUntil': 0,
           'updatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
       );
-      return true;
+      return '';
     });
 
-    if (!allowed) {
+    if (outcome == 'NOT_OWNER_ACCOUNT') {
       throw MotherLockException(
-        'NOT_OWNER_ACCOUNT',
+        outcome,
         'رُفض فك القفل: سجّل الدخول بحساب مالك الهاتف الأم.',
       );
     }
+    if (outcome == 'WRONG_PIN') {
+      throw MotherLockException(outcome, 'رمز الحماية غير صحيح.');
+    }
+    if (outcome == 'TOO_MANY_ATTEMPTS') {
+      throw MotherLockException(
+        outcome,
+        'محاولات خاطئة كثيرة. أعد المحاولة بعد 15 دقيقة.',
+      );
+    }
 
-    return 'تم فك قفل الهاتف الأم إدارياً. يمكنك الآن تفعيل جهاز جديد.';
+    return 'تم فك قفل الهاتف الأم إدارياً.';
   }
 
   Future<void> submitChangeRequest({
@@ -243,7 +300,7 @@ class MotherDeviceService {
     required String vaultId,
     required String warehouseId,
     required String action,
-    required Map<String, dynamic> payload,
+    required VaultMap payload,
   }) async {
     final devId = await getOrCreateDeviceId();
     await _vaultRef(vaultId)
@@ -327,21 +384,143 @@ class MotherDeviceService {
     });
   }
 
-  List<Map<String, dynamic>> _extractMapList(dynamic raw) {
-    final out = <Map<String, dynamic>>[];
+  String accessRequestDocId(String deviceId) {
+    return deviceId.trim().replaceAll('/', '_');
+  }
+
+  CollectionReference<VaultMap> _accessRequests(String vaultId) {
+    return _vaultRef(vaultId).collection('access_requests');
+  }
+
+  Stream<VaultMap?> watchAccessRequestForDevice({
+    required String vaultId,
+    String? deviceId,
+  }) async* {
+    final devId = deviceId ?? await getOrCreateDeviceId();
+    yield* _accessRequests(vaultId)
+        .doc(accessRequestDocId(devId))
+        .snapshots()
+        .map((snap) {
+      final data = snap.data();
+      if (data == null) return null;
+      return <String, dynamic>{...data, 'id': snap.id};
+    });
+  }
+
+  Future<void> submitAccessRequest({
+    required User user,
+    required String vaultId,
+    String deviceName = '',
+  }) async {
+    final devId = await getOrCreateDeviceId();
+    final ref = _accessRequests(vaultId).doc(accessRequestDocId(devId));
+
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(ref);
+      final status = snap.data()?['status'];
+      if (status == 'approved' || status == 'pending') return;
+
+      tx.set(ref, <String, dynamic>{
+        'deviceId': devId,
+        'deviceName': deviceName.trim(),
+        'requesterUid': user.uid,
+        'requesterEmail': user.email ?? '',
+        'status': 'pending',
+        'requestedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  Stream<VaultList> watchPendingAccessRequests({
+    required String vaultId,
+  }) {
+    return _accessRequests(vaultId)
+        .where('status', isEqualTo: 'pending')
+        .snapshots()
+        .map(_docsToList);
+  }
+
+  Stream<VaultList> watchAllAccessRequests({
+    required String vaultId,
+  }) {
+    return _accessRequests(vaultId).snapshots().map(_docsToList);
+  }
+
+  Future<void> reviewAccessRequest({
+    required String vaultId,
+    required String requestId,
+    required bool approve,
+  }) async {
+    final devId = await getOrCreateDeviceId();
+    final ref = _accessRequests(vaultId).doc(requestId);
+
+    final allowed = await _db.runTransaction<bool>((tx) async {
+      final vault = await tx.get(_vaultRef(vaultId));
+      final request = await tx.get(ref);
+      final data = vault.data() ?? <String, dynamic>{};
+      if (_readString(data, 'motherDeviceId') != devId) return false;
+      if (request.data() == null) return true;
+
+      tx.update(ref, <String, dynamic>{
+        'status': approve ? 'approved' : 'rejected',
+        'reviewedByDeviceId': devId,
+        'reviewedAt': FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+
+    if (!allowed) _throwNotMother();
+  }
+
+  Future<void> deleteAccessRequest({
+    required String vaultId,
+    required String requestId,
+  }) async {
+    final devId = await getOrCreateDeviceId();
+    final ref = _accessRequests(vaultId).doc(requestId);
+
+    final allowed = await _db.runTransaction<bool>((tx) async {
+      final vault = await tx.get(_vaultRef(vaultId));
+      final data = vault.data() ?? <String, dynamic>{};
+      if (_readString(data, 'motherDeviceId') != devId) return false;
+      tx.delete(ref);
+      return true;
+    });
+
+    if (!allowed) _throwNotMother();
+  }
+
+  Never _throwNotMother() {
+    throw MotherLockException(
+      'NOT_MOTHER_DEVICE',
+      'هذه العملية متاحة من الهاتف الأم فقط.',
+    );
+  }
+
+  VaultList _docsToList(
+    VaultQuery snap,
+  ) {
+    return <VaultMap>[
+      for (final doc in snap.docs)
+        <String, dynamic>{...doc.data(), 'id': doc.id},
+    ];
+  }
+
+  VaultList _extractMapList(dynamic raw) {
+    final out = <VaultMap>[];
     if (raw is Iterable) {
       for (final entry in raw) {
         if (entry is Map) {
-          out.add(Map<String, dynamic>.from(entry));
+          out.add(VaultMap.from(entry));
         }
       }
     }
     return out;
   }
 
-  Map<String, dynamic> _extractMap(dynamic raw) {
+  VaultMap _extractMap(dynamic raw) {
     if (raw is Map) {
-      return Map<String, dynamic>.from(raw);
+      return VaultMap.from(raw);
     }
     return <String, dynamic>{};
   }
