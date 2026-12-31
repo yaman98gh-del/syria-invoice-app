@@ -17,6 +17,9 @@ import 'security/activation_gate.dart';
 import 'security/pin_hasher.dart';
 import 'services/mother_device_service.dart';
 
+typedef VaultMap = Map<String, dynamic>;
+typedef VaultList = List<VaultMap>;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await appSettings.load();
@@ -110,6 +113,22 @@ class WarehouseStore {
   static WarehouseStore fromMap(Map<String, dynamic> wMap) {
     final wId = (wMap['id'] ?? 'w').toString();
     final rawItems = (wMap['items'] as List<dynamic>? ?? []);
+    final parsedItems = <ProductItem>[];
+    for (final entry in rawItems) {
+      if (entry is! Map) continue;
+      final itemMap = Map<String, dynamic>.from(entry);
+      if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
+        itemMap['sellPrice'] = itemMap['priceNewSyp'];
+      }
+      if (itemMap['quantity'] == null && itemMap['qty'] != null) {
+        itemMap['quantity'] = itemMap['qty'];
+      }
+      if (itemMap['imageUrl'] == null && itemMap['imagePath'] != null) {
+        itemMap['imageUrl'] = itemMap['imagePath'];
+      }
+      parsedItems.add(ProductItem.fromMap(itemMap, defaultWarehouseId: wId));
+    }
+
     return WarehouseStore(
       id: wId,
       name: (wMap['name'] ?? 'المخزن الرئيسي').toString(),
@@ -119,19 +138,7 @@ class WarehouseStore {
       address: (wMap['address'] ?? '').toString(),
       invoiceFooterNote:
           (wMap['invoiceFooterNote'] ?? 'شكراً لتعاملكم معنا').toString(),
-      items: rawItems.whereType>().map((i) {
-        final itemMap = Map<String, dynamic>.from(i);
-        if (itemMap['sellPrice'] == null && itemMap['priceNewSyp'] != null) {
-          itemMap['sellPrice'] = itemMap['priceNewSyp'];
-        }
-        if (itemMap['quantity'] == null && itemMap['qty'] != null) {
-          itemMap['quantity'] = itemMap['qty'];
-        }
-        if (itemMap['imageUrl'] == null && itemMap['imagePath'] != null) {
-          itemMap['imageUrl'] = itemMap['imagePath'];
-        }
-        return ProductItem.fromMap(itemMap, defaultWarehouseId: wId);
-      }).toList(),
+      items: parsedItems,
     );
   }
 }
@@ -283,11 +290,11 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         _branchCtrl.text = branch;
       }
       if (rawWarehouses != null && rawWarehouses.isNotEmpty) {
-        final parsed = rawWarehouses
-            .whereType>()
-            .map((entry) =>
-                WarehouseStore.fromMap(Map<String, dynamic>.from(entry)))
-            .toList();
+        final parsed = <WarehouseStore>[];
+        for (final entry in rawWarehouses) {
+          if (entry is! Map) continue;
+          parsed.add(WarehouseStore.fromMap(Map<String, dynamic>.from(entry)));
+        }
         if (parsed.isNotEmpty) {
           warehouses
             ..clear()
@@ -313,16 +320,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
       invoices.clear();
       if (rawInvoices != null) {
-        invoices.addAll(
-          rawInvoices.map(_safeInvoiceFromMap).whereType<InvoiceRecord>(),
-        );
+        for (final raw in rawInvoices) {
+          final inv = _safeInvoiceFromMap(raw);
+          if (inv != null) invoices.add(inv);
+        }
       }
 
       movements.clear();
       if (rawMovements != null) {
-        movements.addAll(
-          rawMovements.map(_safeMovementFromMap).whereType<StockMovement>(),
-        );
+        for (final raw in rawMovements) {
+          final mov = _safeMovementFromMap(raw);
+          if (mov != null) movements.add(mov);
+        }
       }
 
       final maxNum = invoices.fold<int>(
@@ -2033,7 +2042,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   Widget _buildSalesAndReportsTab() {
     final wInvoices = invoices
-        .whereType<InvoiceRecord>()
         .where((inv) => inv.warehouseId == currentWarehouse.id)
         .toList();
     final summary = switch (_reportPeriodIndex) {
@@ -2211,7 +2219,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               ? Column(
                   children: [
                     const SizedBox(height: 8),
-                    StreamBuilder<List>>(
+                    StreamBuilder<VaultList>(
                       stream: _motherService.watchPendingAccessRequests(
                           vaultId: vaultId),
                       builder: (context, snap) {
@@ -2444,14 +2452,14 @@ class AccessRequestsAdminScreen extends StatelessWidget {
       appBar: AppBar(
         title: Text(tr('طلبات دخول الحسابات', 'Account access requests')),
       ),
-      body: StreamBuilder<List>>(
+      body: StreamBuilder<VaultList>(
         stream: service.watchAllAccessRequests(vaultId: vaultId),
         builder: (context, snap) {
           if (snap.hasError) {
             return Center(
                 child: Text(tr('تعذر التحميل.', 'Could not load.')));
           }
-          final requests = snap.data ?? const >[];
+          final requests = snap.data ?? const <VaultMap>[];
           if (requests.isEmpty) {
             return Center(
               child: Text(tr('لا توجد طلبات دخول حالياً.',
