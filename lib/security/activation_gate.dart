@@ -50,6 +50,7 @@ class _ActivationGateState extends State<ActivationGate> {
   bool _accountActive = false;
   bool _activationChecked = false;
   bool _busy = false;
+  bool _wasAllowed = false;
   String? _error;
   int _generation = 0;
 
@@ -59,6 +60,8 @@ class _ActivationGateState extends State<ActivationGate> {
 
   bool get _isMotherHere => _motherStatus == MotherLockStatus.activeHere;
 
+  bool get _canManageRequests => _isOwner || _isMotherHere;
+
   bool get _allowed {
     final user = _user;
     if (user == null) return false;
@@ -67,8 +70,8 @@ class _ActivationGateState extends State<ActivationGate> {
     if (_activation?['status'] == 'revoked') return false;
     final accessStatus = _access?['status'];
     if (accessStatus == 'rejected') return false;
-    if (accessStatus == 'approved' && _accountActive) return true;
-    return _activation?['status'] == 'approved';
+    if (accessStatus == 'approved') return true;
+    return _accountActive && _activation?['status'] == 'approved';
   }
 
   bool get _canRequest {
@@ -124,6 +127,7 @@ class _ActivationGateState extends State<ActivationGate> {
     _activation = null;
     _accountActive = false;
     _activationChecked = false;
+    _wasAllowed = false;
     _error = null;
     _refresh();
     if (user == null) return;
@@ -140,9 +144,8 @@ class _ActivationGateState extends State<ActivationGate> {
         .listen((doc) {
       if (!doc.exists && doc.metadata.isFromCache) return;
       final uid = (doc.data()?['uid'] ?? '').toString();
-      final becameOwner = uid == user.uid && _ownerUid != uid;
-      _ownerUid = uid;
-      if (becameOwner) _listenToVault();
+      _ownerUid = uid.isEmpty ? null : uid;
+      _syncPendingStream();
       _refresh();
     }, onError: _fail);
 
@@ -159,10 +162,7 @@ class _ActivationGateState extends State<ActivationGate> {
         .doc(user.uid)
         .snapshots()
         .listen((doc) {
-      final active = doc.data()?['active'] == true;
-      final changed = active != _accountActive;
-      _accountActive = active;
-      if (changed) _listenToVault();
+      _accountActive = doc.data()?['active'] == true;
       _refresh();
     }, onError: _fail);
 
@@ -186,27 +186,28 @@ class _ActivationGateState extends State<ActivationGate> {
 
     _motherSub = _service.watchMotherLock(vaultId: vaultId).listen((info) {
       _motherStatus = info.status;
-      if (info.status != MotherLockStatus.activeHere) {
-        _pendingSub?.cancel();
-        _pendingSub = null;
-        _pending = <JsonMap>[];
-        _refresh();
-        return;
-      }
-      _pendingSub ??= _service
-          .watchPendingAccessRequests(vaultId: vaultId)
-          .listen((requests) {
-        _pending = requests;
-        _refresh();
-      }, onError: (Object _) {});
+      _syncPendingStream();
       _refresh();
     }, onError: (Object _) {
       _motherStatus = MotherLockStatus.inactive;
+      _syncPendingStream();
+      _refresh();
+    });
+  }
+
+  void _syncPendingStream() {
+    if (_user == null || !_canManageRequests) {
       _pendingSub?.cancel();
       _pendingSub = null;
       _pending = <JsonMap>[];
+      return;
+    }
+    _pendingSub ??= _service
+        .watchPendingAccessRequests(vaultId: _vaultId)
+        .listen((requests) {
+      _pending = requests;
       _refresh();
-    });
+    }, onError: (Object _) {});
   }
 
   void _fail(Object error) {
@@ -219,11 +220,14 @@ class _ActivationGateState extends State<ActivationGate> {
 
   void _refresh() {
     if (!mounted) return;
+    final allowedNow = _allowed;
+    final shouldPop = _wasAllowed && !allowedNow;
+    _wasAllowed = allowedNow;
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ActivationGate.isAdmin.value = _isOwner || _isMotherHere;
-      if (!_allowed) {
+      ActivationGate.isAdmin.value = _canManageRequests;
+      if (shouldPop) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
     });
@@ -276,7 +280,7 @@ class _ActivationGateState extends State<ActivationGate> {
       });
 
   Future<void> _review(String requestId, bool approve) => _run(() async {
-        if (_user == null || !_isMotherHere) return;
+        if (_user == null || !_canManageRequests) return;
         await _service.reviewAccessRequest(
           vaultId: _vaultId,
           requestId: requestId,
@@ -345,7 +349,7 @@ class _ActivationGateState extends State<ActivationGate> {
         key: ValueKey(user.uid),
         children: [
           Positioned.fill(child: widget.child),
-          if (_isMotherHere && _pending.isNotEmpty)
+          if (_canManageRequests && _pending.isNotEmpty)
             Align(
               alignment: Alignment.bottomCenter,
               child: SafeArea(child: _buildRequestCard()),
