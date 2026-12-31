@@ -170,7 +170,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   bool isLoading = false;
   String _deviceId = '';
   String _lastDataSignature = '';
-  Map<String, String>? _remoteEdit;
+  Map<String, dynamic>? _remoteEdit;
+  bool _suppressNextVaultApply = false;
   double usdToNewSypRate = 141.5;
   String rateSource = 'sp-today.com';
   DateTime? lastRateUpdatedAt;
@@ -418,8 +419,51 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         'id': editId,
         'email': (data['lastEditEmail'] ?? '').toString(),
         'device': device,
+        'payload': <String, dynamic>{
+          'branch': data['branch'],
+          'activeWarehouseIndex': data['activeWarehouseIndex'],
+          'warehouses': data['warehouses'],
+          'invoices': data['invoices'],
+          'movements': data['movements'],
+        },
       };
     });
+  }
+
+  Future<void> _acceptRemoteEdit() async {
+    final edit = _remoteEdit;
+    if (edit == null) return;
+    final editId = (edit['id'] ?? '').toString();
+    final rawPayload = edit['payload'];
+    if (rawPayload is Map) {
+      _applyStatePayload(Map<String, dynamic>.from(rawPayload));
+      _suppressNextVaultApply = true;
+      await _persistAllState();
+    }
+    if (editId.isNotEmpty) {
+      appSettings.markEditSeen(editId);
+    }
+    if (mounted) {
+      setState(() => _remoteEdit = null);
+      _showSnack(tr('تم قبول التعديلات وتطبيقها على جميع المخزون.',
+          'Changes accepted and applied across all inventory.'));
+    }
+  }
+
+  Future<void> _rejectRemoteEdit() async {
+    final edit = _remoteEdit;
+    if (edit == null) return;
+    final editId = (edit['id'] ?? '').toString();
+    if (editId.isNotEmpty) {
+      appSettings.markEditSeen(editId);
+    }
+    _suppressNextVaultApply = true;
+    await _persistAllState();
+    if (mounted) {
+      setState(() => _remoteEdit = null);
+      _showSnack(tr('تم رفض التعديلات والإبقاء على نسخة الهاتف الأم.',
+          'Changes rejected; mother phone inventory kept.'));
+    }
   }
 
   Widget _buildRemoteEditBanner() {
@@ -427,20 +471,23 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     if (edit == null || _motherInfo?.status != MotherLockStatus.activeHere) {
       return const SizedBox.shrink();
     }
+    final email = (edit['email'] ?? '').toString();
+    final device = (edit['device'] ?? '').toString();
     return MaterialBanner(
       backgroundColor: Theme.of(context).colorScheme.tertiaryContainer,
       leading: const Icon(Icons.notifications_active),
       content: Text(tr(
-        'وصلت تعديلات من هاتف آخر (${edit['email']})\n${edit['device']}',
-        'Changes arrived from another phone (${edit['email']})\n${edit['device']}',
+        'وصلت تعديلات من هاتف آخر ($email)\n$device',
+        'Changes arrived from another phone ($email)\n$device',
       )),
       actions: [
         TextButton(
-          onPressed: () {
-            appSettings.markEditSeen(edit['id']!);
-            setState(() => _remoteEdit = null);
-          },
-          child: Text(tr('تم الاطلاع', 'Dismiss')),
+          onPressed: isLoading ? null : () => unawaited(_rejectRemoteEdit()),
+          child: Text(tr('رفض', 'Reject')),
+        ),
+        FilledButton(
+          onPressed: isLoading ? null : () => unawaited(_acceptRemoteEdit()),
+          child: Text(tr('قبول', 'Accept')),
         ),
       ],
     );
@@ -487,6 +534,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       return switch (error.code) {
         'LOCKED_BY_OTHER' => 'Another mother phone is already active.',
         'NOT_OWNER_DEVICE' => 'Only the mother phone can release the lock.',
+        'NOT_PRIMARY_MOTHER_DEVICE' =>
+          'Only the primary mother device can change or unlock.',
         'NOT_OWNER_ACCOUNT' => 'Sign in with the owner account.',
         'INVALID_PIN' => 'The PIN must be 6 to 12 digits.',
         'WRONG_PIN' => 'Wrong PIN.',
@@ -548,6 +597,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   Future<void> _confirmForceUnlock() async {
     final user = _currentUser;
     if (user == null || isLoading) return;
+    if (_motherInfo?.canAdminUnlockHere != true) {
+      _showSnack(tr(
+          'فك القفل الإداري متاح فقط للهاتف الأم الأول.',
+          'Admin unlock is only available to the primary mother phone.'));
+      return;
+    }
     final vaultId = 'acc_${user.uid}';
     final confirmed = await showDialog<bool>(
       context: context,
@@ -599,6 +654,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final user = _currentUser;
     final info = _motherInfo;
     final status = info?.status;
+    final canAdminUnlock = info?.canAdminUnlockHere == true;
 
     final IconData icon;
     final Color color;
@@ -629,7 +685,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       color = const Color(0xFF1B5E20);
       title = tr('مفعّل على هذا الجهاز', 'Active on this device');
       buttonLabel = tr('إلغاء قفل الهاتف الأم', 'Release mother phone lock');
-      onPressed = () => _toggleMotherLock(false);
+      onPressed = canAdminUnlock ? () => _toggleMotherLock(false) : null;
     } else if (status == MotherLockStatus.lockedElsewhere) {
       icon = Icons.lock;
       color = Colors.orange.shade800;
@@ -640,7 +696,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       color = Theme.of(context).colorScheme.onSurfaceVariant;
       title = tr('غير مفعّل', 'Not active');
       buttonLabel = tr('تفعيل الهاتف الأم', 'Activate mother phone');
-      onPressed = () => _toggleMotherLock(true);
+      onPressed = canAdminUnlock ? () => _toggleMotherLock(true) : null;
     }
 
     return Card(
@@ -679,7 +735,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     )
                   : Text(buttonLabel),
             ),
-            if (status == MotherLockStatus.lockedElsewhere) ...[
+            if (status == MotherLockStatus.lockedElsewhere &&
+                canAdminUnlock) ...[
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: isLoading ? null : _confirmForceUnlock,
@@ -789,9 +846,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       final data = doc.data();
       if (data == null || !mounted) return;
       if (data['ownerUid'] != null && data['ownerUid'] != user.uid) return;
-      _applyStatePayload(data);
-      _lastDataSignature = _dataSignature;
-      _detectRemoteEdit(data);
+      if (_suppressNextVaultApply) {
+        _suppressNextVaultApply = false;
+      } else {
+        _applyStatePayload(data);
+        _lastDataSignature = _dataSignature;
+        _detectRemoteEdit(data);
+      }
       await _saveLocalSnapshot(user: user);
       if (mounted) {
         setState(() {
