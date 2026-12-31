@@ -7,6 +7,9 @@ import 'package:flutter/foundation.dart';
 
 import '../security/pin_hasher.dart';
 
+typedef DocMap = Map<String, dynamic>;
+typedef DocList = List<DocMap>;
+
 enum MotherLockStatus {
   inactive,
   activeHere,
@@ -54,8 +57,9 @@ class MotherDeviceService {
   }
 
   Future<String> getOrCreateDeviceId() async {
-    if (_cachedDeviceId != null && _cachedDeviceId!.isNotEmpty) {
-      return _cachedDeviceId!;
+    final cached = _cachedDeviceId;
+    if (cached != null && cached.isNotEmpty) {
+      return cached;
     }
     try {
       final file = _deviceIdFile();
@@ -85,18 +89,18 @@ class MotherDeviceService {
     return '${uid}_$safeDevice';
   }
 
-  DocumentReference> _vaultRef(String vaultId) {
+  DocumentReference<DocMap> _vaultRef(String vaultId) {
     return _db.collection('account_vaults').doc(vaultId);
   }
 
-  CollectionReference> get _rootRequestsCol {
+  CollectionReference<DocMap> get _rootRequestsCol {
     return _db.collection('access_requests');
   }
 
   Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
     final myDeviceId = await getOrCreateDeviceId();
     yield* _vaultRef(vaultId).snapshots().map((snap) {
-      final data = snap.data() ?? const <String, dynamic>{};
+      final data = snap.data() ?? <String, dynamic>{};
       final locked = data['motherLockEnabled'] == true;
       final ownerUid = (data['ownerUid'] ?? '').toString();
       final ownerEmail = (data['ownerEmail'] ?? '').toString();
@@ -139,7 +143,7 @@ class MotherDeviceService {
 
     await _db.runTransaction((tx) async {
       final snap = await tx.get(ref);
-      final data = snap.data() ?? const <String, dynamic>{};
+      final data = snap.data() ?? <String, dynamic>{};
       final existingOwnerUid = (data['ownerUid'] ?? '').toString();
       if (existingOwnerUid.isNotEmpty && existingOwnerUid != user.uid) {
         throw const MotherLockException(
@@ -207,7 +211,7 @@ class MotherDeviceService {
   }) async {
     final ref = _vaultRef(vaultId);
     final snap = await ref.get();
-    final data = snap.data() ?? const <String, dynamic>{};
+    final data = snap.data() ?? <String, dynamic>{};
     final ownerUid = (data['ownerUid'] ?? '').toString();
     if (ownerUid.isNotEmpty && ownerUid != user.uid) {
       throw const MotherLockException(
@@ -259,7 +263,7 @@ class MotherDeviceService {
     );
   }
 
-  Stream?> watchAccessRequestForDevice({
+  Stream<DocMap?> watchAccessRequestForDevice({
     String vaultId = '',
     required String deviceId,
   }) async* {
@@ -273,49 +277,43 @@ class MotherDeviceService {
     final docId = _requestDocId(user.uid, resolvedDeviceId);
 
     yield* _rootRequestsCol.doc(docId).snapshots().map((snap) {
-      if (!snap.exists || snap.data() == null) return null;
-      return <String, dynamic>{
-        'id': snap.id,
-        ...snap.data()!,
-      };
+      final raw = snap.data();
+      if (!snap.exists || raw == null) return null;
+      final out = <String, dynamic>{'id': snap.id};
+      out.addAll(raw);
+      return out;
     });
   }
 
-  Stream<List>> watchPendingAccessRequests({
+  DocList _sortByRequestedAtDesc(QuerySnapshot<DocMap> snap) {
+    final list = <DocMap>[];
+    for (final d in snap.docs) {
+      final row = <String, dynamic>{'id': d.id};
+      row.addAll(d.data());
+      list.add(row);
+    }
+    list.sort((a, b) {
+      final ta = a['requestedAt'];
+      final tb = b['requestedAt'];
+      if (ta is Timestamp && tb is Timestamp) return tb.compareTo(ta);
+      return 0;
+    });
+    return list;
+  }
+
+  Stream<DocList> watchPendingAccessRequests({
     String vaultId = '',
   }) {
     return _rootRequestsCol
         .where('status', isEqualTo: 'pending')
         .snapshots()
-        .map((snap) {
-      final list = snap.docs
-          .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
-          .toList();
-      list.sort((a, b) {
-        final ta = a['requestedAt'];
-        final tb = b['requestedAt'];
-        if (ta is Timestamp && tb is Timestamp) return tb.compareTo(ta);
-        return 0;
-      });
-      return list;
-    });
+        .map(_sortByRequestedAtDesc);
   }
 
-  Stream<List>> watchAllAccessRequests({
+  Stream<DocList> watchAllAccessRequests({
     String vaultId = '',
   }) {
-    return _rootRequestsCol.snapshots().map((snap) {
-      final list = snap.docs
-          .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
-          .toList();
-      list.sort((a, b) {
-        final ta = a['requestedAt'];
-        final tb = b['requestedAt'];
-        if (ta is Timestamp && tb is Timestamp) return tb.compareTo(ta);
-        return 0;
-      });
-      return list;
-    });
+    return _rootRequestsCol.snapshots().map(_sortByRequestedAtDesc);
   }
 
   Future<void> reviewAccessRequest({
@@ -333,7 +331,7 @@ class MotherDeviceService {
 
     final reqRef = _rootRequestsCol.doc(requestId);
     final reqSnap = await reqRef.get();
-    final reqData = reqSnap.data() ?? const <String, dynamic>{};
+    final reqData = reqSnap.data() ?? <String, dynamic>{};
     final requesterUid = (reqData['requesterUid'] ?? '').toString();
     final newStatus = approve ? 'approved' : 'rejected';
 
