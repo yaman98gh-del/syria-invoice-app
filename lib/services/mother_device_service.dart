@@ -21,12 +21,16 @@ class MotherLockInfo {
   final String ownerUid;
   final String ownerEmail;
   final String deviceId;
+  final String primaryMotherDeviceId;
+  final bool canAdminUnlockHere;
 
   const MotherLockInfo({
     required this.status,
     required this.ownerUid,
     required this.ownerEmail,
     required this.deviceId,
+    this.primaryMotherDeviceId = '',
+    this.canAdminUnlockHere = false,
   });
 }
 
@@ -114,6 +118,11 @@ class MotherDeviceService {
       final ownerUid = (data['ownerUid'] ?? '').toString();
       final ownerEmail = (data['ownerEmail'] ?? '').toString();
       final motherDeviceId = (data['motherDeviceId'] ?? '').toString();
+      final primaryMotherDeviceId =
+          (data['primaryMotherDeviceId'] ?? motherDeviceId).toString();
+
+      final isFirstMotherDevice = primaryMotherDeviceId.isEmpty ||
+          primaryMotherDeviceId == myDeviceId;
 
       if (!locked || motherDeviceId.isEmpty) {
         return MotherLockInfo(
@@ -121,16 +130,21 @@ class MotherDeviceService {
           ownerUid: ownerUid,
           ownerEmail: ownerEmail,
           deviceId: motherDeviceId,
+          primaryMotherDeviceId: primaryMotherDeviceId,
+          canAdminUnlockHere: isFirstMotherDevice,
         );
       }
 
+      final activeHere = motherDeviceId == myDeviceId;
       return MotherLockInfo(
-        status: motherDeviceId == myDeviceId
+        status: activeHere
             ? MotherLockStatus.activeHere
             : MotherLockStatus.lockedElsewhere,
         ownerUid: ownerUid,
         ownerEmail: ownerEmail,
         deviceId: motherDeviceId,
+        primaryMotherDeviceId: primaryMotherDeviceId,
+        canAdminUnlockHere: activeHere && isFirstMotherDevice,
       );
     });
   }
@@ -163,6 +177,17 @@ class MotherDeviceService {
 
       final locked = data['motherLockEnabled'] == true;
       final currentMotherDevice = (data['motherDeviceId'] ?? '').toString();
+      final primaryMotherDevice =
+          (data['primaryMotherDeviceId'] ?? currentMotherDevice).toString();
+
+      // فقط أول جهاز فعّل الهاتف الأم على هذا الحساب يملك صلاحية التفعيل أو الإلغاء
+      if (primaryMotherDevice.isNotEmpty &&
+          primaryMotherDevice != deviceId) {
+        throw const MotherLockException(
+          'NOT_PRIMARY_MOTHER_DEVICE',
+          'هذا الجهاز ثانوي/ثالثي ولا يملك صلاحية تعديل قفل الهاتف الأم.',
+        );
+      }
 
       if (enable) {
         if (locked &&
@@ -185,6 +210,8 @@ class MotherDeviceService {
           'ownerEmail': user.email ?? '',
           'motherLockEnabled': true,
           'motherDeviceId': deviceId,
+          'primaryMotherDeviceId':
+              primaryMotherDevice.isNotEmpty ? primaryMotherDevice : deviceId,
           'motherUpdatedAt': FieldValue.serverTimestamp(),
         };
         if (pin != null && pin.isNotEmpty) {
@@ -199,7 +226,7 @@ class MotherDeviceService {
             currentMotherDevice != deviceId) {
           throw const MotherLockException(
             'NOT_OWNER_DEVICE',
-            'فقط الهاتف الأم يمكنه إلغاء القفل.',
+            'فقط الهاتف الأم الأول يمكنه إلغاء القفل.',
           );
         }
         tx.set(
@@ -207,6 +234,8 @@ class MotherDeviceService {
           <String, dynamic>{
             'motherLockEnabled': false,
             'motherDeviceId': '',
+            'primaryMotherDeviceId':
+                primaryMotherDevice.isNotEmpty ? primaryMotherDevice : deviceId,
             'motherUpdatedAt': FieldValue.serverTimestamp(),
           },
           SetOptions(merge: true),
@@ -220,6 +249,7 @@ class MotherDeviceService {
     required String vaultId,
     String pin = '',
   }) async {
+    final deviceId = await getOrCreateDeviceId();
     final ref = _vaultRef(vaultId);
     final snap = await ref.get();
     final data = snap.data() ?? <String, dynamic>{};
@@ -228,6 +258,18 @@ class MotherDeviceService {
       throw const MotherLockException(
         'NOT_OWNER_ACCOUNT',
         'سجّل الدخول بحساب المالك لفك القفل.',
+      );
+    }
+
+    final currentMotherDevice = (data['motherDeviceId'] ?? '').toString();
+    final primaryMotherDevice =
+        (data['primaryMotherDeviceId'] ?? currentMotherDevice).toString();
+
+    // منع الجهاز الثالثي وما فوقه من فك القفل الإداري
+    if (primaryMotherDevice.isNotEmpty && primaryMotherDevice != deviceId) {
+      throw const MotherLockException(
+        'NOT_PRIMARY_MOTHER_DEVICE',
+        'لا يمكن للجهاز الثالثي فك القفل الإداري؛ الصلاحية للهاتف الأم الأول فقط.',
       );
     }
 
@@ -383,5 +425,57 @@ class MotherDeviceService {
     required String requestId,
   }) async {
     await _rootRequestsCol.doc(requestId).delete();
+  }
+
+  /// اعتماد أو رفض تعديلات المخزون القادمة من جهاز ثانوي/ثالثي
+  Future<void> reviewInventoryChangeRequest({
+    required String vaultId,
+    required String changeRequestId,
+    required bool approve,
+  }) async {
+    final deviceId = await getOrCreateDeviceId();
+    final vaultRef = _vaultRef(vaultId);
+    final changeRef = vaultRef.collection('change_requests').doc(changeRequestId);
+
+    await _db.runTransaction((tx) async {
+      final vaultSnap = await tx.get(vaultRef);
+      final vaultData = vaultSnap.data() ?? <String, dynamic>{};
+      final currentMotherDevice =
+          (vaultData['motherDeviceId'] ?? '').toString();
+      final primaryMotherDevice =
+          (vaultData['primaryMotherDeviceId'] ?? currentMotherDevice).toString();
+
+      if (primaryMotherDevice.isNotEmpty && primaryMotherDevice != deviceId) {
+        throw const MotherLockException(
+          'NOT_PRIMARY_MOTHER_DEVICE',
+          'فقط الهاتف الأم الأول يمكنه قبول أو رفض تعديلات المخزون.',
+        );
+      }
+
+      final changeSnap = await tx.get(changeRef);
+      if (!changeSnap.exists) return;
+      final changeData = changeSnap.data() ?? <String, dynamic>{};
+
+      if (approve) {
+        final proposedPayload = changeData['payload'];
+        if (proposedPayload is Map<String, dynamic>) {
+          tx.set(
+            vaultRef,
+            <String, dynamic>{
+              ...proposedPayload,
+              'lastApprovedChangeId': changeRequestId,
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true),
+          );
+        }
+      }
+
+      tx.update(changeRef, <String, dynamic>{
+        'status': approve ? 'approved' : 'rejected',
+        'reviewedByDeviceId': deviceId,
+        'reviewedAt': FieldValue.serverTimestamp(),
+      });
+    });
   }
 }
