@@ -160,6 +160,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   bool showInNewSyp = true;
   late final MotherDeviceService _motherService;
   StreamSubscription<MotherLockInfo>? _motherSub;
+  StreamSubscription<DocumentSnapshot>>? _vaultSub;
+  StreamSubscription<User?>? _authSub;
   MotherLockInfo? _motherInfo;
   String? _motherError;
   bool isLoading = false;
@@ -174,8 +176,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   User? _currentUser;
   String? _accountDocId;
-  Object? _teamSub;
-  Object? _authSub;
 
   late final TextEditingController _branchCtrl;
   String Function() _syncStatusText = () => tr(
@@ -206,13 +206,6 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     final user = _currentUser;
     if (user != null) return 'acc_${user.uid}';
     return '';
-  }
-
-  void _cancelSub(Object? sub) {
-    if (sub == null) return;
-    try {
-      (sub as dynamic).cancel();
-    } catch (_) {}
   }
 
   String _storageKeyForUser(User? user) {
@@ -348,7 +341,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     super.initState();
     appSettings.addListener(_onSettingsChanged);
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
-    _loadLocalSnapshot(user: null);
+    unawaited(_loadLocalSnapshot(user: null));
 
     if (widget.firebaseInitError != null) {
       _syncStatusText = () => tr(
@@ -356,12 +349,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           'Local mode only (saved on this device)');
     } else {
       _motherService = MotherDeviceService();
-      _motherService.getOrCreateDeviceId().then((id) => _deviceId = id);
+      unawaited(
+        _motherService.getOrCreateDeviceId().then((id) => _deviceId = id),
+      );
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) async {
         if (!mounted) return;
         setState(() => _currentUser = user);
-        _cancelSub(_teamSub);
-        _teamSub = null;
+        await _vaultSub?.cancel();
+        _vaultSub = null;
         _watchMotherLock(user);
         _remoteEdit = null;
         _lastDataSignature = '';
@@ -382,18 +377,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       });
     }
 
-    _fetchExchangeRateFromSpTodayOnly();
+    unawaited(_fetchExchangeRateFromSpTodayOnly());
     _rateTimer = Timer.periodic(
       const Duration(minutes: 5),
-      (_) => _fetchExchangeRateFromSpTodayOnly(),
+      (_) => unawaited(_fetchExchangeRateFromSpTodayOnly()),
     );
   }
 
   @override
   void dispose() {
-    _cancelSub(_authSub);
-    _cancelSub(_teamSub);
-    _motherSub?.cancel();
+    unawaited(_authSub?.cancel());
+    unawaited(_vaultSub?.cancel());
+    unawaited(_motherSub?.cancel());
     appSettings.removeListener(_onSettingsChanged);
     _rateTimer?.cancel();
     _branchCtrl.dispose();
@@ -454,7 +449,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _watchMotherLock(User? user) {
-    _motherSub?.cancel();
+    unawaited(_motherSub?.cancel());
     _motherSub = null;
     if (!mounted) return;
     setState(() {
@@ -776,14 +771,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   }
 
   void _subscribeToAccountVault(String vaultId, User user) {
-    _cancelSub(_teamSub);
+    unawaited(_vaultSub?.cancel());
     setState(() {
       _accountDocId = vaultId;
       _syncStatusText = () => tr('مستودع الحساب: ${user.email ?? vaultId}',
           'Account vault: ${user.email ?? vaultId}');
     });
 
-    _teamSub = FirebaseFirestore.instance
+    _vaultSub = FirebaseFirestore.instance
         .collection('account_vaults')
         .doc(vaultId)
         .snapshots()
@@ -2105,7 +2100,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     'No invoices in this warehouse.'))),
           )
         else
-          ...wInvoices.reversed.map((inv) {
+          ...List.of(wInvoices).reversed.map((inv) {
             return Card(
               child: ListTile(
                 title: Text(tr(
@@ -2149,7 +2144,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
             labelText: tr('الفرع الافتراضي', 'Default branch'),
             border: const OutlineInputBorder(),
           ),
-          onChanged: (_) => _persistAllState(),
+          onChanged: (_) => unawaited(_persistAllState()),
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
@@ -2215,7 +2210,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         const SettingsCard(),
         ValueListenableBuilder<bool>(
           valueListenable: ActivationGate.isAdmin,
-          builder: (context, isAdmin, _) => isAdmin && vaultId.isNotEmpty
+          builder: (context, isAdmin, _) => isAdmin
               ? Column(
                   children: [
                     const SizedBox(height: 8),
@@ -2315,7 +2310,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     ),
                   )
                 : const Icon(Icons.refresh),
-            onPressed: _fetchExchangeRateFromSpTodayOnly,
+            onPressed: () => unawaited(_fetchExchangeRateFromSpTodayOnly()),
             tooltip: tr('تحديث سعر الصرف', 'Refresh exchange rate'),
           ),
         ],
