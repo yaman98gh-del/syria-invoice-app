@@ -48,7 +48,9 @@ class _ActivationGateState extends State<ActivationGate> {
   JsonMap? _access;
   List<JsonMap> _pending = <JsonMap>[];
   bool _accountActive = false;
+  bool _ownerChecked = false;
   bool _activationChecked = false;
+  bool _accountChecked = false;
   bool _busy = false;
   bool _wasAllowed = false;
   String? _error;
@@ -66,12 +68,12 @@ class _ActivationGateState extends State<ActivationGate> {
     final user = _user;
     if (user == null) return false;
     if (_ownerUid == user.uid) return true;
-    if (_ownerUid == null) return false;
     if (_activation?['status'] == 'revoked') return false;
     final accessStatus = _access?['status'];
     if (accessStatus == 'rejected') return false;
     if (accessStatus == 'approved') return true;
-    return _accountActive && _activation?['status'] == 'approved';
+    if (_accountActive) return true;
+    return _activation?['status'] == 'approved';
   }
 
   bool get _canRequest {
@@ -97,9 +99,9 @@ class _ActivationGateState extends State<ActivationGate> {
   }
 
   void _cancelUserStreams() {
-    _ownerSub?.cancel();
-    _deviceSub?.cancel();
-    _accountSub?.cancel();
+    unawaited(_ownerSub?.cancel());
+    unawaited(_deviceSub?.cancel());
+    unawaited(_accountSub?.cancel());
     _ownerSub = null;
     _deviceSub = null;
     _accountSub = null;
@@ -107,9 +109,9 @@ class _ActivationGateState extends State<ActivationGate> {
   }
 
   void _cancelVaultStreams() {
-    _accessSub?.cancel();
-    _motherSub?.cancel();
-    _pendingSub?.cancel();
+    unawaited(_accessSub?.cancel());
+    unawaited(_motherSub?.cancel());
+    unawaited(_pendingSub?.cancel());
     _accessSub = null;
     _motherSub = null;
     _pendingSub = null;
@@ -126,7 +128,9 @@ class _ActivationGateState extends State<ActivationGate> {
     _ownerUid = null;
     _activation = null;
     _accountActive = false;
+    _ownerChecked = false;
     _activationChecked = false;
+    _accountChecked = false;
     _wasAllowed = false;
     _error = null;
     _refresh();
@@ -145,26 +149,32 @@ class _ActivationGateState extends State<ActivationGate> {
       if (!doc.exists && doc.metadata.isFromCache) return;
       final uid = (doc.data()?['uid'] ?? '').toString();
       _ownerUid = uid.isEmpty ? null : uid;
+      _ownerChecked = true;
+      _error = null;
       _syncPendingStream();
       _refresh();
-    }, onError: _fail);
+    }, onError: (Object error) => _fail(error, source: 'owner'));
 
     _deviceSub =
         _deviceRef.snapshots(includeMetadataChanges: true).listen((doc) {
       if (!doc.exists && doc.metadata.isFromCache) return;
       _activation = doc.data();
       _activationChecked = true;
+      _error = null;
       _refresh();
-    }, onError: _fail);
+    }, onError: (Object error) => _fail(error, source: 'device'));
 
     _accountSub = db
         .collection('activated_users')
         .doc(user.uid)
-        .snapshots()
+        .snapshots(includeMetadataChanges: true)
         .listen((doc) {
+      if (!doc.exists && doc.metadata.isFromCache) return;
       _accountActive = doc.data()?['active'] == true;
+      _accountChecked = true;
+      _error = null;
       _refresh();
-    }, onError: _fail);
+    }, onError: (Object error) => _fail(error, source: 'account'));
 
     _listenToVault();
   }
@@ -197,7 +207,7 @@ class _ActivationGateState extends State<ActivationGate> {
 
   void _syncPendingStream() {
     if (_user == null || !_canManageRequests) {
-      _pendingSub?.cancel();
+      unawaited(_pendingSub?.cancel());
       _pendingSub = null;
       _pending = <JsonMap>[];
       return;
@@ -210,7 +220,21 @@ class _ActivationGateState extends State<ActivationGate> {
     }, onError: (Object _) {});
   }
 
-  void _fail(Object error) {
+  void _fail(Object error, {required String source}) {
+    if (source == 'account') {
+      _accountChecked = true;
+      if (_activation?['status'] == 'approved' ||
+          _access?['status'] == 'approved') {
+        _refresh();
+        return;
+      }
+    }
+    if (source == 'device') {
+      _activationChecked = true;
+    }
+    if (source == 'owner') {
+      _ownerChecked = true;
+    }
     _error = tr(
       'تعذر التحقق من التفعيل. تحقق من الإنترنت وقواعد الأمان.',
       'Could not verify activation. Check the connection and security rules.',
@@ -297,7 +321,7 @@ class _ActivationGateState extends State<ActivationGate> {
   @override
   void dispose() {
     _generation++;
-    _authSub?.cancel();
+    unawaited(_authSub?.cancel());
     _cancelUserStreams();
     super.dispose();
   }
@@ -381,7 +405,7 @@ class _ActivationGateState extends State<ActivationGate> {
       message = tr(
           'بانتظار موافقة المالك. أرسل له الرمز: ${_activation?['code'] ?? ''}',
           'Waiting for owner approval. Send them this code: ${_activation?['code'] ?? ''}');
-    } else if (_ownerUid == null || !_activationChecked) {
+    } else if (!_ownerChecked || !_activationChecked || !_accountChecked) {
       message = tr('جارٍ التحقق من التفعيل...', 'Checking activation...');
     } else {
       message = tr('هذا الجهاز غير مفعّل.', 'This device is not activated.');
@@ -452,7 +476,8 @@ class ActivationAdminScreen extends StatelessWidget {
     });
     batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
       'active': active,
-    });
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
     await batch.commit();
   }
 
@@ -462,6 +487,7 @@ class ActivationAdminScreen extends StatelessWidget {
     String status,
   ) async {
     var typed = '';
+    final expectedCode = (doc.data()['code'] ?? '').toString().trim();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -469,7 +495,7 @@ class ActivationAdminScreen extends StatelessWidget {
             ? tr('أدخل الرمز الذي أبلغك به المستخدم',
                 'Enter the code the user gave you')
             : tr('إيقاف تفعيل هذا الجهاز؟', 'Revoke this device?')),
-        content: status == 'approved'
+        content: status == 'approved' && expectedCode.isNotEmpty
             ? TextField(
                 keyboardType: TextInputType.number,
                 onChanged: (v) => typed = v.trim(),
@@ -489,7 +515,9 @@ class ActivationAdminScreen extends StatelessWidget {
     );
     if (confirmed != true || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    if (status == 'approved' && typed != doc.data()['code']) {
+    if (status == 'approved' &&
+        expectedCode.isNotEmpty &&
+        typed != expectedCode) {
       messenger.showSnackBar(SnackBar(
           content: Text(tr('الرمز غير مطابق.', 'The code does not match.'))));
       return;
