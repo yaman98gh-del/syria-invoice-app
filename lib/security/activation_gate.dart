@@ -49,6 +49,7 @@ class ActivationGate extends StatefulWidget {
   });
 
   static final ValueNotifier<bool> isAdmin = ValueNotifier<bool>(false);
+  static final ValueNotifier<bool> isOwner = ValueNotifier<bool>(false);
 
   @override
   State<ActivationGate> createState() => _ActivationGateState();
@@ -326,7 +327,8 @@ class _ActivationGateState extends State<ActivationGate> {
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ActivationGate.isAdmin.value = _canManageRequests;
+      ActivationGate.isOwner.value = _isOwner;
+      ActivationGate.isAdmin.value = _isOwner;
       if (shouldPop) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       } else if (allowedNow) {
@@ -399,6 +401,8 @@ class _ActivationGateState extends State<ActivationGate> {
 
   Future<void> _signOut() => _run(() async {
         _cancelUserStreams();
+        ActivationGate.isOwner.value = false;
+        ActivationGate.isAdmin.value = false;
         await GoogleSignIn().signOut();
         await FirebaseAuth.instance.signOut();
       });
@@ -546,7 +550,8 @@ class _ActivationGateState extends State<ActivationGate> {
         'أوقف المالك تفعيل هذا الجهاز. يمكنك طلب إعادة التفعيل بالرمز أدناه.',
         'The owner revoked this device. Request reactivation with the code below.',
       );
-    } else if (accessStatus == 'pending') {
+    } else if (accessStatus == 'pending' &&
+        _motherStatus != MotherLockStatus.inactive) {
       message = tr(
         'بانتظار موافقة الهاتف الأم فقط.',
         'Waiting for mother phone approval only.',
@@ -902,9 +907,10 @@ class ActivationAdminScreen extends StatelessWidget {
         requireCode: false,
       );
       if (plan == null || !context.mounted) return;
-      final base = (group.expiresAt != null && group.expiresAt!.isAfter(DateTime.now()))
-          ? group.expiresAt!
-          : DateTime.now();
+      final base =
+          (group.expiresAt != null && group.expiresAt!.isAfter(DateTime.now()))
+              ? group.expiresAt!
+              : DateTime.now();
       final expiresAt = base.add(Duration(days: plan.days));
       await _applyAccountStatus(
         uid: group.uid,
@@ -992,84 +998,110 @@ class ActivationAdminScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(tr('تفعيل الأجهزة', 'Device activations'))),
-      body: StreamBuilder<JsonQuery>(
-        stream: FirebaseFirestore.instance
-            .collection('device_activations')
-            .orderBy('requestedAt', descending: true)
-            .snapshots(),
-        builder: (context, snap) {
-          if (snap.hasError) {
-            return Center(
-                child: Text(tr('تعذر التحميل.', 'Could not load.')));
-          }
-          final docs = snap.data?.docs ?? [];
-          final grouped = <String, _AccountGroup>{};
-          for (final doc in docs) {
-            final data = doc.data();
-            final uid = (data['uid'] ?? '').toString().trim();
-            final email = (data['email'] ?? '').toString().trim();
-            final key = uid.isNotEmpty ? uid : (email.isNotEmpty ? email : doc.id);
-            final existing = grouped[key];
-            if (existing == null) {
-              grouped[key] = _AccountGroup(
-                uid: uid,
-                email: email.isNotEmpty ? email : uid,
-                docs: [doc],
-              );
-            } else {
-              existing.docs.add(doc);
-            }
-          }
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      return Scaffold(
+        appBar: AppBar(title: Text(tr('تفعيل الأجهزة', 'Device activations'))),
+        body: Center(
+          child: Text(tr('سجّل الدخول أولاً.', 'Sign in first.')),
+        ),
+      );
+    }
 
-          final groups = grouped.values.toList();
-          return ListView.separated(
-            itemCount: groups.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final g = groups[index];
-              final status = g.status;
-              final exp = g.expiresAt;
-              final expired = exp != null && !exp.isAfter(DateTime.now());
-              final plan = SubscriptionPlan.fromId(g.planId);
+    return ValueListenableBuilder<bool>(
+      valueListenable: ActivationGate.isOwner,
+      builder: (context, isOwner, _) {
+        final Query<JsonMap> query = isOwner
+            ? FirebaseFirestore.instance
+                .collection('device_activations')
+                .orderBy('requestedAt', descending: true)
+            : FirebaseFirestore.instance
+                .collection('device_activations')
+                .where('uid', isEqualTo: user.uid);
 
-              return ListTile(
-                title: Text(g.email),
-                subtitle: Text(
-                  '${tr("الحالة", "Status")}: $status'
-                  '${expired ? " (${tr("منتهي", "Expired")})" : ""}\n'
-                  '${tr("الأجهزة", "Devices")}: ${g.docs.length} | '
-                  '${tr("الباقة", "Plan")}: ${plan.label}\n'
-                  '${tr("الانتهاء", "Expires")}: ${_formatDate(exp)}'
-                  '${g.code.isNotEmpty ? " | ${tr("الرمز", "Code")}: ${g.code}" : ""}',
-                ),
-                isThreeLine: true,
-                trailing: Wrap(
-                  spacing: 4,
-                  children: [
-                    if (status != 'approved' || expired)
-                      FilledButton(
-                        onPressed: () => _approveGroup(context, g),
-                        child: Text(tr('اعتماد', 'Approve')),
-                      ),
-                    IconButton(
-                      tooltip: tr('تعديل', 'Edit'),
-                      onPressed: () => _editGroup(context, g),
-                      icon: const Icon(Icons.edit),
+        return Scaffold(
+          appBar:
+              AppBar(title: Text(tr('تفعيل الأجهزة', 'Device activations'))),
+          body: StreamBuilder<JsonQuery>(
+            stream: query.snapshots(),
+            builder: (context, snap) {
+              if (snap.hasError) {
+                return Center(
+                  child: Text(tr('تعذر التحميل.', 'Could not load.')),
+                );
+              }
+              final docs = snap.data?.docs ?? [];
+              final grouped = <String, _AccountGroup>{};
+              for (final doc in docs) {
+                final data = doc.data();
+                final uid = (data['uid'] ?? '').toString().trim();
+                final email = (data['email'] ?? '').toString().trim();
+                final key = uid.isNotEmpty
+                    ? uid
+                    : (email.isNotEmpty ? email : doc.id);
+                final existing = grouped[key];
+                if (existing == null) {
+                  grouped[key] = _AccountGroup(
+                    uid: uid,
+                    email: email.isNotEmpty ? email : uid,
+                    docs: [doc],
+                  );
+                } else {
+                  existing.docs.add(doc);
+                }
+              }
+
+              final groups = grouped.values.toList();
+              return ListView.separated(
+                itemCount: groups.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final g = groups[index];
+                  final status = g.status;
+                  final exp = g.expiresAt;
+                  final expired = exp != null && !exp.isAfter(DateTime.now());
+                  final plan = SubscriptionPlan.fromId(g.planId);
+
+                  return ListTile(
+                    title: Text(g.email),
+                    subtitle: Text(
+                      '${tr("الحالة", "Status")}: $status'
+                      '${expired ? " (${tr("منتهي", "Expired")})" : ""}\n'
+                      '${tr("الأجهزة", "Devices")}: ${g.docs.length} | '
+                      '${tr("الباقة", "Plan")}: ${plan.label}\n'
+                      '${tr("الانتهاء", "Expires")}: ${_formatDate(exp)}'
+                      '${g.code.isNotEmpty ? " | ${tr("الرمز", "Code")}: ${g.code}" : ""}',
                     ),
-                    IconButton(
-                      tooltip: tr('حذف', 'Delete'),
-                      onPressed: () => _deleteGroup(context, g),
-                      icon: const Icon(Icons.delete_outline),
-                    ),
-                  ],
-                ),
+                    isThreeLine: true,
+                    trailing: isOwner
+                        ? Wrap(
+                            spacing: 4,
+                            children: [
+                              if (status != 'approved' || expired)
+                                FilledButton(
+                                  onPressed: () => _approveGroup(context, g),
+                                  child: Text(tr('اعتماد', 'Approve')),
+                                ),
+                              IconButton(
+                                tooltip: tr('تعديل', 'Edit'),
+                                onPressed: () => _editGroup(context, g),
+                                icon: const Icon(Icons.edit),
+                              ),
+                              IconButton(
+                                tooltip: tr('حذف', 'Delete'),
+                                onPressed: () => _deleteGroup(context, g),
+                                icon: const Icon(Icons.delete_outline),
+                              ),
+                            ],
+                          )
+                        : null,
+                  );
+                },
               );
             },
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
