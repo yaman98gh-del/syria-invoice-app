@@ -71,10 +71,9 @@ class _ActivationGateState extends State<ActivationGate> {
     if (_ownerUid == user.uid) return true;
     if (_activation?['status'] == 'revoked') return false;
     final accessStatus = _access?['status'];
-    if (accessStatus == 'rejected') return false;
-    if (accessStatus == 'approved') return true;
-    if (_accountActive) return true;
-    return _activation?['status'] == 'approved';
+    if (accessStatus == 'revoked' || accessStatus == 'rejected') return false;
+    if (_accountChecked && !_accountActive) return false;
+    return _accountActive && _activation?['status'] == 'approved';
   }
 
   bool get _canRequest {
@@ -527,22 +526,57 @@ class ActivationAdminScreen extends StatelessWidget {
     String status,
   ) async {
     final db = FirebaseFirestore.instance;
-    final uid = doc.data()['uid'].toString();
-    final all = await db
+    final uid = (doc.data()['uid'] ?? '').toString();
+    if (uid.isEmpty) return;
+
+    final isRevoking = status == 'revoked';
+    final allDevices = await db
         .collection('device_activations')
         .where('uid', isEqualTo: uid)
         .get(const GetOptions(source: Source.server));
-    final active = all.docs.any((d) =>
-        d.id == doc.id ? status == 'approved' : d.data()['status'] == 'approved');
+
     final batch = db.batch();
-    batch.update(doc.reference, <String, dynamic>{
-      'status': status,
-      'reviewedAt': FieldValue.serverTimestamp(),
-    });
-    batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
-      'active': active,
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+
+    if (isRevoking) {
+      for (final d in allDevices.docs) {
+        batch.update(d.reference, <String, dynamic>{
+          'status': 'revoked',
+          'reviewedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
+        'active': false,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      final vaultRequests = await db
+          .collection('account_vaults')
+          .doc('acc_$uid')
+          .collection('access_requests')
+          .get();
+      for (final req in vaultRequests.docs) {
+        batch.update(req.reference, <String, dynamic>{
+          'status': 'revoked',
+          'reviewedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    } else {
+      final active = allDevices.docs.any((d) => d.id == doc.id
+          ? status == 'approved'
+          : d.data()['status'] == 'approved');
+
+      batch.update(doc.reference, <String, dynamic>{
+        'status': status,
+        'reviewedAt': FieldValue.serverTimestamp(),
+      });
+
+      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
+        'active': active,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    }
+
     await batch.commit();
   }
 
