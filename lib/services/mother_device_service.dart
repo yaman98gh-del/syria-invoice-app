@@ -93,12 +93,18 @@ class MotherDeviceService {
     return '${uid}_$safeDevice';
   }
 
+  String _resolveVaultId(String vaultId, {String? uid}) {
+    if (vaultId.isNotEmpty) return vaultId;
+    final currentUid = uid ?? _auth.currentUser?.uid ?? '';
+    return currentUid.isNotEmpty ? 'acc_$currentUid' : 'acc_default';
+  }
+
   DocumentReference<DocMap> _vaultRef(String vaultId) {
     return _db.collection('account_vaults').doc(vaultId);
   }
 
-  CollectionReference<DocMap> get _rootRequestsCol {
-    return _db.collection('access_requests');
+  CollectionReference<DocMap> _vaultRequestsCol(String vaultId) {
+    return _vaultRef(vaultId).collection('access_requests');
   }
 
   bool _constantTimeEquals(String a, String b) {
@@ -110,9 +116,46 @@ class MotherDeviceService {
     return diff == 0;
   }
 
+  Future<void> ensureMotherRegistered({
+    required User user,
+    required String vaultId,
+  }) async {
+    final deviceId = await getOrCreateDeviceId();
+    final ref = _vaultRef(_resolveVaultId(vaultId, uid: user.uid));
+
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final data = snap.data() ?? <String, dynamic>{};
+      final existingOwnerUid = (data['ownerUid'] ?? '').toString();
+      if (existingOwnerUid.isNotEmpty && existingOwnerUid != user.uid) {
+        return;
+      }
+
+      final primaryMotherDevice =
+          (data['primaryMotherDeviceId'] ?? '').toString();
+      if (primaryMotherDevice.isNotEmpty) {
+        return;
+      }
+
+      tx.set(
+        ref,
+        <String, dynamic>{
+          'ownerUid': user.uid,
+          'ownerEmail': user.email ?? '',
+          'motherLockEnabled': true,
+          'motherDeviceId': deviceId,
+          'primaryMotherDeviceId': deviceId,
+          'motherUpdatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    });
+  }
+
   Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
     final myDeviceId = await getOrCreateDeviceId();
-    yield* _vaultRef(vaultId).snapshots().map((snap) {
+    final resolvedVaultId = _resolveVaultId(vaultId);
+    yield* _vaultRef(resolvedVaultId).snapshots().map((snap) {
       final data = snap.data() ?? <String, dynamic>{};
       final locked = data['motherLockEnabled'] == true;
       final ownerUid = (data['ownerUid'] ?? '').toString();
@@ -150,7 +193,7 @@ class MotherDeviceService {
   }
 
   Future<bool> hasUnlockPin({required String vaultId}) async {
-    final snap = await _vaultRef(vaultId).get();
+    final snap = await _vaultRef(_resolveVaultId(vaultId)).get();
     final hash = (snap.data()?['motherPinHash'] ?? '').toString();
     return hash.isNotEmpty;
   }
@@ -162,7 +205,7 @@ class MotherDeviceService {
     String? pin,
   }) async {
     final deviceId = await getOrCreateDeviceId();
-    final ref = _vaultRef(vaultId);
+    final ref = _vaultRef(_resolveVaultId(vaultId, uid: user.uid));
 
     await _db.runTransaction((tx) async {
       final snap = await tx.get(ref);
@@ -250,7 +293,7 @@ class MotherDeviceService {
     String pin = '',
   }) async {
     final deviceId = await getOrCreateDeviceId();
-    final ref = _vaultRef(vaultId);
+    final ref = _vaultRef(_resolveVaultId(vaultId, uid: user.uid));
     final snap = await ref.get();
     final data = snap.data() ?? <String, dynamic>{};
     final ownerUid = (data['ownerUid'] ?? '').toString();
@@ -306,24 +349,30 @@ class MotherDeviceService {
     required User user,
     String vaultId = '',
     String deviceName = '',
+    String code = '',
   }) async {
     final deviceId = await getOrCreateDeviceId();
-    final targetVaultId = vaultId.isNotEmpty ? vaultId : 'acc_${user.uid}';
+    final targetVaultId = _resolveVaultId(vaultId, uid: user.uid);
     final docId = _requestDocId(user.uid, deviceId);
 
-    await _rootRequestsCol.doc(docId).set(
-      <String, dynamic>{
-        'requesterUid': user.uid,
-        'requesterEmail': user.email ?? '',
-        'deviceId': deviceId,
-        'deviceName': deviceName,
-        'vaultId': targetVaultId,
-        'status': 'pending',
-        'requestedAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      },
-      SetOptions(merge: true),
-    );
+    final payload = <String, dynamic>{
+      'requesterUid': user.uid,
+      'requesterEmail': user.email ?? '',
+      'deviceId': deviceId,
+      'deviceName': deviceName,
+      'vaultId': targetVaultId,
+      'status': 'pending',
+      'requestedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+    if (code.trim().isNotEmpty) {
+      payload['code'] = code.trim();
+    }
+
+    await _vaultRequestsCol(targetVaultId).doc(docId).set(
+          payload,
+          SetOptions(merge: true),
+        );
   }
 
   Stream<DocMap?> watchAccessRequestForDevice({
@@ -337,9 +386,10 @@ class MotherDeviceService {
     }
     final resolvedDeviceId =
         deviceId.isNotEmpty ? deviceId : await getOrCreateDeviceId();
+    final targetVaultId = _resolveVaultId(vaultId, uid: user.uid);
     final docId = _requestDocId(user.uid, resolvedDeviceId);
 
-    yield* _rootRequestsCol.doc(docId).snapshots().map((snap) {
+    yield* _vaultRequestsCol(targetVaultId).doc(docId).snapshots().map((snap) {
       final raw = snap.data();
       if (!snap.exists || raw == null) return null;
       final out = <String, dynamic>{'id': snap.id};
@@ -367,7 +417,8 @@ class MotherDeviceService {
   Stream<DocList> watchPendingAccessRequests({
     String vaultId = '',
   }) {
-    return _rootRequestsCol
+    final targetVaultId = _resolveVaultId(vaultId);
+    return _vaultRequestsCol(targetVaultId)
         .where('status', isEqualTo: 'pending')
         .snapshots()
         .map(_sortByRequestedAtDesc);
@@ -376,7 +427,8 @@ class MotherDeviceService {
   Stream<DocList> watchAllAccessRequests({
     String vaultId = '',
   }) {
-    return _rootRequestsCol.snapshots().map(_sortByRequestedAtDesc);
+    final targetVaultId = _resolveVaultId(vaultId);
+    return _vaultRequestsCol(targetVaultId).snapshots().map(_sortByRequestedAtDesc);
   }
 
   Future<void> reviewAccessRequest({
@@ -388,11 +440,12 @@ class MotherDeviceService {
     if (reviewer == null) {
       throw const MotherLockException(
         'NOT_OWNER_ACCOUNT',
-        'يجب تسجيل الدخول بحساب المالك.',
+        'يجب تسجيل الدخول بحساب المدير.',
       );
     }
 
-    final reqRef = _rootRequestsCol.doc(requestId);
+    final targetVaultId = _resolveVaultId(vaultId, uid: reviewer.uid);
+    final reqRef = _vaultRequestsCol(targetVaultId).doc(requestId);
     final reqSnap = await reqRef.get();
     final reqData = reqSnap.data() ?? <String, dynamic>{};
     final requesterUid = (reqData['requesterUid'] ?? '').toString();
@@ -424,7 +477,8 @@ class MotherDeviceService {
     String vaultId = '',
     required String requestId,
   }) async {
-    await _rootRequestsCol.doc(requestId).delete();
+    final targetVaultId = _resolveVaultId(vaultId);
+    await _vaultRequestsCol(targetVaultId).doc(requestId).delete();
   }
 
   /// اعتماد أو رفض تعديلات المخزون القادمة من جهاز ثانوي/ثالثي
@@ -434,7 +488,7 @@ class MotherDeviceService {
     required bool approve,
   }) async {
     final deviceId = await getOrCreateDeviceId();
-    final vaultRef = _vaultRef(vaultId);
+    final vaultRef = _vaultRef(_resolveVaultId(vaultId));
     final changeRef = vaultRef.collection('change_requests').doc(changeRequestId);
 
     await _db.runTransaction((tx) async {
