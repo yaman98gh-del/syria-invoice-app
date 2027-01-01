@@ -55,6 +55,7 @@ class _ActivationGateState extends State<ActivationGate> {
   bool _accountChecked = false;
   bool _busy = false;
   bool _wasAllowed = false;
+  bool _motherRegisteredAttempted = false;
   String? _error;
   int _generation = 0;
 
@@ -74,7 +75,10 @@ class _ActivationGateState extends State<ActivationGate> {
     final accessStatus = _access?['status'];
     if (accessStatus == 'revoked' || accessStatus == 'rejected') return false;
     if (_accountChecked && !_accountActive) return false;
-    return _accountActive && _activation?['status'] == 'approved';
+
+    final deviceApproved = _activation?['status'] == 'approved';
+    final subApproved = accessStatus == 'approved';
+    return _accountActive && (deviceApproved || subApproved);
   }
 
   bool get _canRequest {
@@ -84,7 +88,9 @@ class _ActivationGateState extends State<ActivationGate> {
     final accessStatus = _access?['status'];
     if (accessStatus == 'pending' || accessStatus == 'approved') return false;
     if (_activation == null) return true;
-    return accessStatus == null || accessStatus == 'rejected';
+    return accessStatus == null ||
+        accessStatus == 'rejected' ||
+        accessStatus == 'revoked';
   }
 
   DocumentReference<JsonMap> get _deviceRef => FirebaseFirestore.instance
@@ -132,6 +138,7 @@ class _ActivationGateState extends State<ActivationGate> {
     _ownerChecked = false;
     _activationChecked = false;
     _accountChecked = false;
+    _motherRegisteredAttempted = false;
     _wasAllowed = false;
     _error = null;
     _refresh();
@@ -162,6 +169,7 @@ class _ActivationGateState extends State<ActivationGate> {
       _activation = doc.data();
       _activationChecked = true;
       _error = null;
+      _maybeRegisterMother();
       _refresh();
     }, onError: (Object error) => _fail(error, source: 'device'));
 
@@ -174,10 +182,22 @@ class _ActivationGateState extends State<ActivationGate> {
       _accountActive = doc.data()?['active'] == true;
       _accountChecked = true;
       _error = null;
+      _maybeRegisterMother();
       _refresh();
     }, onError: (Object error) => _fail(error, source: 'account'));
 
     _listenToVault();
+  }
+
+  void _maybeRegisterMother() {
+    final user = _user;
+    if (user == null || _motherRegisteredAttempted) return;
+    if (_accountActive && _activation?['status'] == 'approved') {
+      _motherRegisteredAttempted = true;
+      unawaited(
+        _service.ensureMotherRegistered(user: user, vaultId: _vaultId),
+      );
+    }
   }
 
   void _listenToVault() {
@@ -293,19 +313,20 @@ class _ActivationGateState extends State<ActivationGate> {
         final code = existingCode.isNotEmpty
             ? existingCode
             : '${100000 + Random.secure().nextInt(900000)}';
-        if (_activation == null || existingCode.isEmpty) {
-          await _deviceRef.set(<String, dynamic>{
-            'deviceId': _deviceId,
-            'uid': user.uid,
-            'email': user.email ?? '',
-            'code': code,
-            'status': 'pending',
-            'requestedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-        }
+
+        await _deviceRef.set(<String, dynamic>{
+          'deviceId': _deviceId,
+          'uid': user.uid,
+          'email': user.email ?? '',
+          'code': code,
+          'status': 'pending',
+          'requestedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+
         await _service.submitAccessRequest(
           user: user,
           vaultId: _vaultId,
+          code: code,
         );
       });
 
@@ -355,8 +376,8 @@ class _ActivationGateState extends State<ActivationGate> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              tr('طلب دخول من جهاز جديد (${_pending.length})',
-                  'New device access request (${_pending.length})'),
+              tr('طلب دخول من جهاز فرعي (${_pending.length})',
+                  'Sub-device access request (${_pending.length})'),
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
@@ -439,11 +460,12 @@ class _ActivationGateState extends State<ActivationGate> {
     final status = _activation?['status'];
     final accessStatus = _access?['status'];
     final isPending = status == 'pending' || accessStatus == 'pending';
-    final pendingCode = ((_activation?['code'] ?? '').toString().trim().isNotEmpty
-            ? _activation!['code']
-            : (_access?['code'] ?? ''))
-        .toString()
-        .trim();
+    final pendingCode =
+        ((_activation?['code'] ?? '').toString().trim().isNotEmpty
+                ? _activation!['code']
+                : (_access?['code'] ?? ''))
+            .toString()
+            .trim();
 
     final String message;
     if (widget.firebaseInitError != null) {
@@ -538,6 +560,12 @@ class ActivationAdminScreen extends StatelessWidget {
         .where('uid', isEqualTo: uid)
         .get(const GetOptions(source: Source.server));
 
+    final vaultRequests = await db
+        .collection('account_vaults')
+        .doc('acc_$uid')
+        .collection('access_requests')
+        .get();
+
     final batch = db.batch();
 
     if (isRevoking) {
@@ -553,31 +581,46 @@ class ActivationAdminScreen extends StatelessWidget {
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
-      final vaultRequests = await db
-          .collection('account_vaults')
-          .doc('acc_$uid')
-          .collection('access_requests')
-          .get();
       for (final req in vaultRequests.docs) {
         batch.update(req.reference, <String, dynamic>{
           'status': 'revoked',
           'reviewedAt': FieldValue.serverTimestamp(),
         });
       }
-    } else {
-      final active = allDevices.docs.any((d) => d.id == doc.id
-          ? status == 'approved'
-          : d.data()['status'] == 'approved');
+    } else if (status == 'approved') {
+      final hasDocInQuery = allDevices.docs.any((d) => d.id == doc.id);
+      if (!hasDocInQuery) {
+        batch.update(doc.reference, <String, dynamic>{
+          'status': 'approved',
+          'reviewedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        for (final d in allDevices.docs) {
+          batch.update(d.reference, <String, dynamic>{
+            'status': 'approved',
+            'reviewedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
 
+      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
+        'active': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      for (final req in vaultRequests.docs) {
+        if (req.data()['status'] == 'revoked') {
+          batch.update(req.reference, <String, dynamic>{
+            'status': 'approved',
+            'reviewedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+    } else {
       batch.update(doc.reference, <String, dynamic>{
         'status': status,
         'reviewedAt': FieldValue.serverTimestamp(),
       });
-
-      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
-        'active': active,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
     }
 
     await batch.commit();
