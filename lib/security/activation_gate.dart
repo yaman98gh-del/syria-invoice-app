@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../app_settings.dart';
@@ -286,16 +287,19 @@ class _ActivationGateState extends State<ActivationGate> {
         final user = _user;
         if (user == null) return;
         _error = null;
-        if (_activation == null) {
-          final code = 100000 + Random.secure().nextInt(900000);
+        final existingCode = (_activation?['code'] ?? '').toString().trim();
+        final code = existingCode.isNotEmpty
+            ? existingCode
+            : '${100000 + Random.secure().nextInt(900000)}';
+        if (_activation == null || existingCode.isEmpty) {
           await _deviceRef.set(<String, dynamic>{
             'deviceId': _deviceId,
             'uid': user.uid,
             'email': user.email ?? '',
-            'code': '$code',
+            'code': code,
             'status': 'pending',
             'requestedAt': FieldValue.serverTimestamp(),
-          });
+          }, SetOptions(merge: true));
         }
         await _service.submitAccessRequest(
           user: user,
@@ -317,6 +321,16 @@ class _ActivationGateState extends State<ActivationGate> {
         await GoogleSignIn().signOut();
         await FirebaseAuth.instance.signOut();
       });
+
+  Future<void> _copyCode(String code) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(tr('تم نسخ رمز التفعيل.', 'Activation code copied.')),
+      ),
+    );
+  }
 
   @override
   void dispose() {
@@ -365,6 +379,44 @@ class _ActivationGateState extends State<ActivationGate> {
     );
   }
 
+  Widget _buildPendingCodeCard(String code) {
+    final theme = Theme.of(context);
+    return Card(
+      elevation: 0,
+      color: theme.colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              tr('رمز التفعيل للمالك', 'Activation code for owner'),
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: theme.colorScheme.onPrimaryContainer,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SelectableText(
+              code,
+              textDirection: TextDirection.ltr,
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+                letterSpacing: 4,
+                color: theme.colorScheme.onPrimaryContainer,
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton.icon(
+              onPressed: () => unawaited(_copyCode(code)),
+              icon: const Icon(Icons.copy, size: 18),
+              label: Text(tr('نسخ الرمز', 'Copy code')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = _user;
@@ -384,6 +436,13 @@ class _ActivationGateState extends State<ActivationGate> {
 
     final status = _activation?['status'];
     final accessStatus = _access?['status'];
+    final isPending = status == 'pending' || accessStatus == 'pending';
+    final pendingCode = ((_activation?['code'] ?? '').toString().trim().isNotEmpty
+            ? _activation!['code']
+            : (_access?['code'] ?? ''))
+        .toString()
+        .trim();
+
     final String message;
     if (widget.firebaseInitError != null) {
       message = tr('Firebase غير مهيأ على هذا البناء.',
@@ -396,15 +455,17 @@ class _ActivationGateState extends State<ActivationGate> {
           'The owner has revoked this device.');
     } else if (accessStatus == 'pending') {
       message = tr(
-          'بانتظار موافقة الهاتف الأم فقط (${_activation?['code'] ?? ''})',
-          'Waiting for mother phone approval only (${_activation?['code'] ?? ''})');
+        'بانتظار موافقة الهاتف الأم فقط.',
+        'Waiting for mother phone approval only.',
+      );
     } else if (accessStatus == 'rejected') {
       message = tr('رفض الهاتف الأم طلب هذا الجهاز.',
           'The mother phone rejected this device.');
     } else if (status == 'pending') {
       message = tr(
-          'بانتظار موافقة المالك. أرسل له الرمز: ${_activation?['code'] ?? ''}',
-          'Waiting for owner approval. Send them this code: ${_activation?['code'] ?? ''}');
+        'بانتظار موافقة المالك. أرسل له الرمز الظاهر بالأسفل.',
+        'Waiting for owner approval. Send them the code below.',
+      );
     } else if (!_ownerChecked || !_activationChecked || !_accountChecked) {
       message = tr('جارٍ التحقق من التفعيل...', 'Checking activation...');
     } else {
@@ -420,6 +481,10 @@ class _ActivationGateState extends State<ActivationGate> {
               const Icon(Icons.lock_person, size: 56),
               const SizedBox(height: 12),
               Text(message, textAlign: TextAlign.center),
+              if (user != null && isPending && pendingCode.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                _buildPendingCodeCard(pendingCode),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 8),
                 Text(_error!, textAlign: TextAlign.center),
