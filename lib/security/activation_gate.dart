@@ -9,6 +9,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../app_settings.dart';
 import '../services/mother_device_service.dart';
+import 'update_checker.dart';
 
 typedef JsonMap = Map<String, dynamic>;
 typedef JsonSnapshot = DocumentSnapshot<JsonMap>;
@@ -253,6 +254,8 @@ class _ActivationGateState extends State<ActivationGate> {
       ActivationGate.isAdmin.value = _canManageRequests;
       if (shouldPop) {
         Navigator.of(context).popUntil((route) => route.isFirst);
+      } else if (allowedNow) {
+        unawaited(AppUpdateChecker.checkForUpdate(context));
       }
     });
   }
@@ -505,7 +508,7 @@ class _ActivationGateState extends State<ActivationGate> {
                   child: Text(tr('تبديل الحساب', 'Switch account')),
                 ),
                 SelectableText(
-                  '${user.email}\nUID: ${user.uid}',
+                  '${user.email}\nUID:${user.uid}',
                   textAlign: TextAlign.center,
                   textDirection: TextDirection.ltr,
                 ),
@@ -527,150 +530,4 @@ class ActivationAdminScreen extends StatelessWidget {
   ) async {
     final db = FirebaseFirestore.instance;
     final uid = (doc.data()['uid'] ?? '').toString();
-    if (uid.isEmpty) return;
-
-    final isRevoking = status == 'revoked';
-    final allDevices = await db
-        .collection('device_activations')
-        .where('uid', isEqualTo: uid)
-        .get(const GetOptions(source: Source.server));
-
-    final batch = db.batch();
-
-    if (isRevoking) {
-      for (final d in allDevices.docs) {
-        batch.update(d.reference, <String, dynamic>{
-          'status': 'revoked',
-          'reviewedAt': FieldValue.serverTimestamp(),
-        });
-      }
-
-      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
-        'active': false,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-
-      final vaultRequests = await db
-          .collection('account_vaults')
-          .doc('acc_$uid')
-          .collection('access_requests')
-          .get();
-      for (final req in vaultRequests.docs) {
-        batch.update(req.reference, <String, dynamic>{
-          'status': 'revoked',
-          'reviewedAt': FieldValue.serverTimestamp(),
-        });
-      }
-    } else {
-      final active = allDevices.docs.any((d) => d.id == doc.id
-          ? status == 'approved'
-          : d.data()['status'] == 'approved');
-
-      batch.update(doc.reference, <String, dynamic>{
-        'status': status,
-        'reviewedAt': FieldValue.serverTimestamp(),
-      });
-
-      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
-        'active': active,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-    }
-
-    await batch.commit();
-  }
-
-  Future<void> _change(
-    BuildContext context,
-    QueryDocumentSnapshot<JsonMap> doc,
-    String status,
-  ) async {
-    var typed = '';
-    final expectedCode = (doc.data()['code'] ?? '').toString().trim();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(status == 'approved'
-            ? tr('أدخل الرمز الذي أبلغك به المستخدم',
-                'Enter the code the user gave you')
-            : tr('إيقاف تفعيل هذا الجهاز؟', 'Revoke this device?')),
-        content: status == 'approved' && expectedCode.isNotEmpty
-            ? TextField(
-                keyboardType: TextInputType.number,
-                onChanged: (v) => typed = v.trim(),
-              )
-            : null,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(tr('إلغاء', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(tr('تأكيد', 'Confirm')),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    if (status == 'approved' &&
-        expectedCode.isNotEmpty &&
-        typed != expectedCode) {
-      messenger.showSnackBar(SnackBar(
-          content: Text(tr('الرمز غير مطابق.', 'The code does not match.'))));
-      return;
-    }
-    try {
-      await _setStatus(doc, status);
-    } catch (_) {
-      messenger.showSnackBar(SnackBar(
-          content: Text(tr('تعذر تنفيذ العملية.', 'The operation failed.'))));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(tr('تفعيل الأجهزة', 'Device activations'))),
-      body: StreamBuilder<JsonQuery>(
-        stream: FirebaseFirestore.instance
-            .collection('device_activations')
-            .orderBy('requestedAt', descending: true)
-            .snapshots(),
-        builder: (context, snap) {
-          if (snap.hasError) {
-            return Center(
-                child: Text(tr('تعذر التحميل.', 'Could not load.')));
-          }
-          final docs = snap.data?.docs ?? [];
-          return ListView(
-            children: [
-              for (final doc in docs)
-                ListTile(
-                  title: Text((doc.data()['email'] ?? '').toString()),
-                  subtitle: Text(
-                      '${doc.data()['deviceId']}\n${doc.data()['status']}'),
-                  trailing: Wrap(
-                    spacing: 4,
-                    children: [
-                      if (doc.data()['status'] != 'revoked')
-                        TextButton(
-                          onPressed: () => _change(context, doc, 'revoked'),
-                          child: Text(tr('إيقاف', 'Revoke')),
-                        ),
-                      if (doc.data()['status'] != 'approved')
-                        FilledButton(
-                          onPressed: () => _change(context, doc, 'approved'),
-                          child: Text(tr('اعتماد', 'Approve')),
-                        ),
-                    ],
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
+    if (uid.isEmpty
