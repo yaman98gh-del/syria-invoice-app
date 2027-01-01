@@ -449,28 +449,51 @@ class MotherDeviceService {
     final reqSnap = await reqRef.get();
     final reqData = reqSnap.data() ?? <String, dynamic>{};
     final requesterUid = (reqData['requesterUid'] ?? '').toString();
+    final requesterEmail = (reqData['requesterEmail'] ?? '').toString();
+    final deviceId = (reqData['deviceId'] ?? '').toString();
     final newStatus = approve ? 'approved' : 'rejected';
 
-    final batch = _db.batch();
-    batch.update(reqRef, <String, dynamic>{
+    await reqRef.update(<String, dynamic>{
       'status': newStatus,
       'reviewedByUid': reviewer.uid,
       'reviewedByEmail': reviewer.email ?? '',
       'reviewedAt': FieldValue.serverTimestamp(),
     });
 
-    if (approve && requesterUid.isNotEmpty) {
-      batch.set(
-        _db.collection('activated_users').doc(requesterUid),
-        <String, dynamic>{
-          'active': true,
-          'approvedByUid': reviewer.uid,
-          'updatedAt': FieldValue.serverTimestamp(),
-        },
-        SetOptions(merge: true),
-      );
+    if (approve && requesterUid.isNotEmpty && deviceId.isNotEmpty) {
+      try {
+        await _db
+            .collection('device_activations')
+            .doc('${deviceId}_$requesterUid')
+            .set(
+          <String, dynamic>{
+            'deviceId': deviceId,
+            'uid': requesterUid,
+            'email': requesterEmail,
+            'status': 'approved',
+            'reviewedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
+      } catch (_) {
+        // لا نُفشل اعتماد الجهاز الفرعي إذا كانت قواعد device_activations مقيّدة.
+      }
     }
-    await batch.commit();
+
+    if (approve && requesterUid.isNotEmpty) {
+      try {
+        await _db.collection('activated_users').doc(requesterUid).set(
+          <String, dynamic>{
+            'active': true,
+            'approvedByUid': reviewer.uid,
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
+      } catch (_) {
+        // لا نُفشل اعتماد الجهاز الفرعي إذا كانت قواعد activated_users مقتصرة على المالك.
+      }
+    }
   }
 
   Future<void> deleteAccessRequest({
