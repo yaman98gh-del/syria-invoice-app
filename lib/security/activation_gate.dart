@@ -16,6 +16,28 @@ typedef JsonSnapshot = DocumentSnapshot<JsonMap>;
 typedef JsonList = List<JsonMap>;
 typedef JsonQuery = QuerySnapshot<JsonMap>;
 
+enum SubscriptionPlan {
+  monthly('monthly', 30, 'شهري (30 يوم)', 'Monthly (30 days)'),
+  halfYearly('half_yearly', 180, '6 أشهر (180 يوم)', '6 Months (180 days)'),
+  yearly('yearly', 365, 'سنة (365 يوم)', 'Yearly (365 days)');
+
+  final String id;
+  final int days;
+  final String labelAr;
+  final String labelEn;
+
+  const SubscriptionPlan(this.id, this.days, this.labelAr, this.labelEn);
+
+  String get label => tr(labelAr, labelEn);
+
+  static SubscriptionPlan fromId(String? raw) {
+    for (final p in SubscriptionPlan.values) {
+      if (p.id == raw) return p;
+    }
+    return SubscriptionPlan.monthly;
+  }
+}
+
 class ActivationGate extends StatefulWidget {
   final String? firebaseInitError;
   final Widget child;
@@ -47,6 +69,7 @@ class _ActivationGateState extends State<ActivationGate> {
   String? _ownerUid;
   MotherLockStatus _motherStatus = MotherLockStatus.inactive;
   JsonMap? _activation;
+  JsonMap? _accountDoc;
   JsonMap? _access;
   List<JsonMap> _pending = <JsonMap>[];
   bool _accountActive = false;
@@ -56,6 +79,7 @@ class _ActivationGateState extends State<ActivationGate> {
   bool _busy = false;
   bool _wasAllowed = false;
   bool _motherRegisteredAttempted = false;
+  String? _localFallbackCode;
   String? _error;
   int _generation = 0;
 
@@ -67,10 +91,26 @@ class _ActivationGateState extends State<ActivationGate> {
 
   bool get _canManageRequests => _isOwner || _isMotherHere;
 
+  DateTime? _parseExpiry(dynamic raw) {
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    return null;
+  }
+
+  bool get _isSubscriptionExpired {
+    final now = DateTime.now();
+    final accExp = _parseExpiry(_accountDoc?['expiresAt']);
+    if (accExp != null && !accExp.isAfter(now)) return true;
+    final devExp = _parseExpiry(_activation?['expiresAt']);
+    if (devExp != null && accExp == null && !devExp.isAfter(now)) return true;
+    return false;
+  }
+
   bool get _allowed {
     final user = _user;
     if (user == null) return false;
     if (_ownerUid == user.uid) return true;
+    if (_isSubscriptionExpired) return false;
     if (_activation?['status'] == 'revoked') return false;
     final accessStatus = _access?['status'];
     if (accessStatus == 'revoked' || accessStatus == 'rejected') return false;
@@ -84,9 +124,12 @@ class _ActivationGateState extends State<ActivationGate> {
   bool get _canRequest {
     final user = _user;
     if (user == null || !_activationChecked) return false;
-    if (_activation?['status'] == 'revoked') return false;
     final accessStatus = _access?['status'];
-    if (accessStatus == 'pending' || accessStatus == 'approved') return false;
+    if (accessStatus == 'pending') return false;
+    final status = _activation?['status'];
+    if (status == 'revoked' || _isSubscriptionExpired) return true;
+    if (status == 'approved' && _accountActive) return false;
+    if (accessStatus == 'approved' && _accountActive) return false;
     if (_activation == null) return true;
     return accessStatus == null ||
         accessStatus == 'rejected' ||
@@ -134,11 +177,13 @@ class _ActivationGateState extends State<ActivationGate> {
     _user = user;
     _ownerUid = null;
     _activation = null;
+    _accountDoc = null;
     _accountActive = false;
     _ownerChecked = false;
     _activationChecked = false;
     _accountChecked = false;
     _motherRegisteredAttempted = false;
+    _localFallbackCode = null;
     _wasAllowed = false;
     _error = null;
     _refresh();
@@ -168,6 +213,13 @@ class _ActivationGateState extends State<ActivationGate> {
       if (!doc.exists && doc.metadata.isFromCache) return;
       _activation = doc.data();
       _activationChecked = true;
+      final code = (_activation?['code'] ?? '').toString().trim();
+      if (code.isNotEmpty) {
+        _localFallbackCode = code;
+      } else if (_activation?['status'] == 'revoked' &&
+          _localFallbackCode == null) {
+        _localFallbackCode = '${100000 + Random.secure().nextInt(900000)}';
+      }
       _error = null;
       _maybeRegisterMother();
       _refresh();
@@ -179,7 +231,8 @@ class _ActivationGateState extends State<ActivationGate> {
         .snapshots(includeMetadataChanges: true)
         .listen((doc) {
       if (!doc.exists && doc.metadata.isFromCache) return;
-      _accountActive = doc.data()?['active'] == true;
+      _accountDoc = doc.data();
+      _accountActive = _accountDoc?['active'] == true;
       _accountChecked = true;
       _error = null;
       _maybeRegisterMother();
@@ -192,7 +245,9 @@ class _ActivationGateState extends State<ActivationGate> {
   void _maybeRegisterMother() {
     final user = _user;
     if (user == null || _motherRegisteredAttempted) return;
-    if (_accountActive && _activation?['status'] == 'approved') {
+    if (_accountActive &&
+        !_isSubscriptionExpired &&
+        _activation?['status'] == 'approved') {
       _motherRegisteredAttempted = true;
       unawaited(
         _service.ensureMotherRegistered(user: user, vaultId: _vaultId),
@@ -309,10 +364,13 @@ class _ActivationGateState extends State<ActivationGate> {
         final user = _user;
         if (user == null) return;
         _error = null;
-        final existingCode = (_activation?['code'] ?? '').toString().trim();
-        final code = existingCode.isNotEmpty
-            ? existingCode
-            : '${100000 + Random.secure().nextInt(900000)}';
+        final fromDoc = (_activation?['code'] ?? '').toString().trim();
+        final code = fromDoc.isNotEmpty
+            ? fromDoc
+            : ((_localFallbackCode ?? '').trim().isNotEmpty
+                ? _localFallbackCode!.trim()
+                : '${100000 + Random.secure().nextInt(900000)}');
+        _localFallbackCode = code;
 
         await _deviceRef.set(<String, dynamic>{
           'deviceId': _deviceId,
@@ -460,12 +518,16 @@ class _ActivationGateState extends State<ActivationGate> {
     final status = _activation?['status'];
     final accessStatus = _access?['status'];
     final isPending = status == 'pending' || accessStatus == 'pending';
-    final pendingCode =
-        ((_activation?['code'] ?? '').toString().trim().isNotEmpty
-                ? _activation!['code']
-                : (_access?['code'] ?? ''))
-            .toString()
-            .trim();
+    final rawCode = (_activation?['code'] ?? '').toString().trim().isNotEmpty
+        ? _activation!['code']
+        : ((_access?['code'] ?? '').toString().trim().isNotEmpty
+            ? _access!['code']
+            : (_localFallbackCode ?? ''));
+    final pendingCode = rawCode.toString().trim();
+
+    final showCodeCard = user != null &&
+        (isPending || status == 'revoked' || _isSubscriptionExpired) &&
+        pendingCode.isNotEmpty;
 
     final String message;
     if (widget.firebaseInitError != null) {
@@ -474,9 +536,16 @@ class _ActivationGateState extends State<ActivationGate> {
     } else if (user == null) {
       message = tr('سجّل الدخول لتفعيل هذه النسخة.',
           'Sign in to activate this copy.');
+    } else if (_isSubscriptionExpired) {
+      message = tr(
+        'انتهت فترة التفعيل لهذا الحساب. أرسل الرمز للمالك للتجديد.',
+        'Subscription expired. Send the code below to the owner to renew.',
+      );
     } else if (status == 'revoked') {
-      message = tr('أوقف المالك تفعيل هذا الجهاز.',
-          'The owner has revoked this device.');
+      message = tr(
+        'أوقف المالك تفعيل هذا الجهاز. يمكنك طلب إعادة التفعيل بالرمز أدناه.',
+        'The owner revoked this device. Request reactivation with the code below.',
+      );
     } else if (accessStatus == 'pending') {
       message = tr(
         'بانتظار موافقة الهاتف الأم فقط.',
@@ -505,7 +574,7 @@ class _ActivationGateState extends State<ActivationGate> {
               const Icon(Icons.lock_person, size: 56),
               const SizedBox(height: 12),
               Text(message, textAlign: TextAlign.center),
-              if (user != null && isPending && pendingCode.isNotEmpty) ...[
+              if (showCodeCard) ...[
                 const SizedBox(height: 14),
                 _buildPendingCodeCard(pendingCode),
               ],
@@ -523,7 +592,11 @@ class _ActivationGateState extends State<ActivationGate> {
                 if (_canRequest)
                   FilledButton(
                     onPressed: _busy ? null : _request,
-                    child: Text(tr('إرسال طلب التفعيل', 'Request activation')),
+                    child: Text(
+                      status == 'revoked' || _isSubscriptionExpired
+                          ? tr('طلب إعادة التفعيل', 'Request reactivation')
+                          : tr('إرسال طلب التفعيل', 'Request activation'),
+                    ),
                   ),
                 TextButton(
                   onPressed: _busy ? null : _signOut,
@@ -543,22 +616,74 @@ class _ActivationGateState extends State<ActivationGate> {
   }
 }
 
+class _AccountGroup {
+  final String uid;
+  final String email;
+  final List<QueryDocumentSnapshot<JsonMap>> docs;
+
+  _AccountGroup({
+    required this.uid,
+    required this.email,
+    required this.docs,
+  });
+
+  String get status {
+    if (docs.any((d) => d.data()['status'] == 'pending')) return 'pending';
+    if (docs.any((d) => d.data()['status'] == 'approved')) return 'approved';
+    if (docs.any((d) => d.data()['status'] == 'revoked')) return 'revoked';
+    return (docs.first.data()['status'] ?? 'pending').toString();
+  }
+
+  String get code {
+    for (final d in docs) {
+      final c = (d.data()['code'] ?? '').toString().trim();
+      if (c.isNotEmpty) return c;
+    }
+    return '';
+  }
+
+  DateTime? get expiresAt {
+    DateTime? latest;
+    for (final d in docs) {
+      final raw = d.data()['expiresAt'];
+      if (raw is Timestamp) {
+        final dt = raw.toDate();
+        if (latest == null || dt.isAfter(latest)) latest = dt;
+      }
+    }
+    return latest;
+  }
+
+  String get planId {
+    for (final d in docs) {
+      final p = (d.data()['plan'] ?? '').toString().trim();
+      if (p.isNotEmpty) return p;
+    }
+    return SubscriptionPlan.monthly.id;
+  }
+}
+
 class ActivationAdminScreen extends StatelessWidget {
   const ActivationAdminScreen({super.key});
 
-  Future<void> _setStatus(
-    QueryDocumentSnapshot<JsonMap> doc,
-    String status,
-  ) async {
+  Future<void> _applyAccountStatus({
+    required String uid,
+    required String status,
+    SubscriptionPlan? plan,
+    DateTime? expiresAt,
+    List<QueryDocumentSnapshot<JsonMap>>? fallbackDocs,
+  }) async {
     final db = FirebaseFirestore.instance;
-    final uid = (doc.data()['uid'] ?? '').toString();
     if (uid.isEmpty) return;
 
-    final isRevoking = status == 'revoked';
     final allDevices = await db
         .collection('device_activations')
         .where('uid', isEqualTo: uid)
         .get(const GetOptions(source: Source.server));
+
+    final targets = allDevices.docs.isNotEmpty
+        ? allDevices.docs
+        : (fallbackDocs ?? const <QueryDocumentSnapshot<JsonMap>>[]);
 
     final vaultRequests = await db
         .collection('account_vaults')
@@ -567,15 +692,24 @@ class ActivationAdminScreen extends StatelessWidget {
         .get();
 
     final batch = db.batch();
+    final isRevoking = status == 'revoked';
+    final isApproving = status == 'approved';
+
+    final expiryTs = expiresAt != null ? Timestamp.fromDate(expiresAt) : null;
+
+    for (final d in targets) {
+      final payload = <String, dynamic>{
+        'status': status,
+        'reviewedAt': FieldValue.serverTimestamp(),
+      };
+      if (isApproving && plan != null && expiryTs != null) {
+        payload['plan'] = plan.id;
+        payload['expiresAt'] = expiryTs;
+      }
+      batch.update(d.reference, payload);
+    }
 
     if (isRevoking) {
-      for (final d in allDevices.docs) {
-        batch.update(d.reference, <String, dynamic>{
-          'status': 'revoked',
-          'reviewedAt': FieldValue.serverTimestamp(),
-        });
-      }
-
       batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
         'active': false,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -587,26 +721,20 @@ class ActivationAdminScreen extends StatelessWidget {
           'reviewedAt': FieldValue.serverTimestamp(),
         });
       }
-    } else if (status == 'approved') {
-      final hasDocInQuery = allDevices.docs.any((d) => d.id == doc.id);
-      if (!hasDocInQuery) {
-        batch.update(doc.reference, <String, dynamic>{
-          'status': 'approved',
-          'reviewedAt': FieldValue.serverTimestamp(),
-        });
-      } else {
-        for (final d in allDevices.docs) {
-          batch.update(d.reference, <String, dynamic>{
-            'status': 'approved',
-            'reviewedAt': FieldValue.serverTimestamp(),
-          });
-        }
-      }
-
-      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
+    } else if (isApproving) {
+      final userPayload = <String, dynamic>{
         'active': true,
         'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      };
+      if (plan != null && expiryTs != null) {
+        userPayload['plan'] = plan.id;
+        userPayload['expiresAt'] = expiryTs;
+      }
+      batch.set(
+        db.collection('activated_users').doc(uid),
+        userPayload,
+        SetOptions(merge: true),
+      );
 
       for (final req in vaultRequests.docs) {
         if (req.data()['status'] == 'revoked') {
@@ -617,35 +745,200 @@ class ActivationAdminScreen extends StatelessWidget {
         }
       }
     } else {
-      batch.update(doc.reference, <String, dynamic>{
-        'status': status,
-        'reviewedAt': FieldValue.serverTimestamp(),
-      });
+      batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
+        'active': false,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
     }
 
     await batch.commit();
   }
 
-  Future<void> _change(
+  Future<SubscriptionPlan?> _pickPlanDialog(
+    BuildContext context, {
+    required String title,
+    required SubscriptionPlan initialPlan,
+    required String expectedCode,
+    required bool requireCode,
+  }) async {
+    var selectedPlan = initialPlan;
+    var typedCode = '';
+
+    return showDialog<SubscriptionPlan>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final plan in SubscriptionPlan.values)
+                RadioListTile<SubscriptionPlan>(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(plan.label),
+                  value: plan,
+                  groupValue: selectedPlan,
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => selectedPlan = v);
+                  },
+                ),
+              if (requireCode && expectedCode.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: tr('أدخل الرمز الذي أبلغك به المستخدم',
+                        'Enter the code the user gave you'),
+                  ),
+                  onChanged: (v) => typedCode = v.trim(),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: Text(tr('إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (requireCode &&
+                    expectedCode.isNotEmpty &&
+                    typedCode != expectedCode) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                          tr('الرمز غير مطابق.', 'The code does not match.')),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.pop(ctx, selectedPlan);
+              },
+              child: Text(tr('تأكيد', 'Confirm')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _approveGroup(
     BuildContext context,
-    QueryDocumentSnapshot<JsonMap> doc,
-    String status,
+    _AccountGroup group,
   ) async {
-    var typed = '';
-    final expectedCode = (doc.data()['code'] ?? '').toString().trim();
+    final plan = await _pickPlanDialog(
+      context,
+      title: tr('اعتماد الحساب وتحديد المدة', 'Approve account & choose plan'),
+      initialPlan: SubscriptionPlan.fromId(group.planId),
+      expectedCode: group.code,
+      requireCode: true,
+    );
+    if (plan == null || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final expiresAt = DateTime.now().add(Duration(days: plan.days));
+      await _applyAccountStatus(
+        uid: group.uid,
+        status: 'approved',
+        plan: plan,
+        expiresAt: expiresAt,
+        fallbackDocs: group.docs,
+      );
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(tr('تم اعتماد الحساب (${plan.label}).',
+              'Account approved (${plan.label}).')),
+        ),
+      );
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(
+          content: Text(tr('تعذر تنفيذ العملية.', 'The operation failed.'))));
+    }
+  }
+
+  Future<void> _editGroup(
+    BuildContext context,
+    _AccountGroup group,
+  ) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('تعديل اشتراك الحساب', 'Edit account subscription')),
+        content: Text(group.email),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'revoke'),
+            child: Text(tr('إيقاف الاشتراك', 'Revoke')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'renew'),
+            child: Text(tr('تجديد / تغيير المدة', 'Renew / Change plan')),
+          ),
+        ],
+      ),
+    );
+    if (action == null || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+
+    try {
+      if (action == 'revoke') {
+        await _applyAccountStatus(
+          uid: group.uid,
+          status: 'revoked',
+          fallbackDocs: group.docs,
+        );
+        messenger.showSnackBar(
+          SnackBar(content: Text(tr('تم إيقاف الحساب.', 'Account revoked.'))),
+        );
+        return;
+      }
+
+      final plan = await _pickPlanDialog(
+        context,
+        title: tr('اختر مدة التجديد', 'Choose renewal plan'),
+        initialPlan: SubscriptionPlan.fromId(group.planId),
+        expectedCode: group.code,
+        requireCode: false,
+      );
+      if (plan == null || !context.mounted) return;
+      final base = (group.expiresAt != null && group.expiresAt!.isAfter(DateTime.now()))
+          ? group.expiresAt!
+          : DateTime.now();
+      final expiresAt = base.add(Duration(days: plan.days));
+      await _applyAccountStatus(
+        uid: group.uid,
+        status: 'approved',
+        plan: plan,
+        expiresAt: expiresAt,
+        fallbackDocs: group.docs,
+      );
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(tr('تم تحديث فترة التفعيل.', 'Subscription updated.')),
+        ),
+      );
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(
+          content: Text(tr('تعذر تنفيذ العملية.', 'The operation failed.'))));
+    }
+  }
+
+  Future<void> _deleteGroup(
+    BuildContext context,
+    _AccountGroup group,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(status == 'approved'
-            ? tr('أدخل الرمز الذي أبلغك به المستخدم',
-                'Enter the code the user gave you')
-            : tr('إيقاف تفعيل هذا الجهاز؟', 'Revoke this device?')),
-        content: status == 'approved' && expectedCode.isNotEmpty
-            ? TextField(
-                keyboardType: TextInputType.number,
-                onChanged: (v) => typed = v.trim(),
-              )
-            : null,
+        title: Text(tr('حذف الحساب وجميع أجهزته؟',
+            'Delete account & all its devices?')),
+        content: Text(
+          tr(
+            'سيتم حذف سجلات التفعيل وطلبات الدخول لهذا الحساب.',
+            'Activation records and access requests for this account will be deleted.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -653,26 +946,48 @@ class ActivationAdminScreen extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(tr('تأكيد', 'Confirm')),
+            child: Text(tr('حذف', 'Delete')),
           ),
         ],
       ),
     );
     if (confirmed != true || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    if (status == 'approved' &&
-        expectedCode.isNotEmpty &&
-        typed != expectedCode) {
-      messenger.showSnackBar(SnackBar(
-          content: Text(tr('الرمز غير مطابق.', 'The code does not match.'))));
-      return;
-    }
+
     try {
-      await _setStatus(doc, status);
+      final db = FirebaseFirestore.instance;
+      final batch = db.batch();
+
+      for (final d in group.docs) {
+        batch.delete(d.reference);
+      }
+      if (group.uid.isNotEmpty) {
+        batch.delete(db.collection('activated_users').doc(group.uid));
+        final reqs = await db
+            .collection('account_vaults')
+            .doc('acc_${group.uid}')
+            .collection('access_requests')
+            .get();
+        for (final r in reqs.docs) {
+          batch.delete(r.reference);
+        }
+      }
+      await batch.commit();
+      messenger.showSnackBar(
+        SnackBar(content: Text(tr('تم حذف الحساب.', 'Account deleted.'))),
+      );
     } catch (_) {
       messenger.showSnackBar(SnackBar(
-          content: Text(tr('تعذر تنفيذ العملية.', 'The operation failed.'))));
+          content: Text(tr('تعذر تنفيذ الحذف.', 'Delete failed.'))));
     }
+  }
+
+  String _formatDate(DateTime? dt) {
+    if (dt == null) return tr('غير محدد', 'Not set');
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
   }
 
   @override
@@ -690,30 +1005,68 @@ class ActivationAdminScreen extends StatelessWidget {
                 child: Text(tr('تعذر التحميل.', 'Could not load.')));
           }
           final docs = snap.data?.docs ?? [];
-          return ListView(
-            children: [
-              for (final doc in docs)
-                ListTile(
-                  title: Text((doc.data()['email'] ?? '').toString()),
-                  subtitle: Text(
-                      '${doc.data()['deviceId']}\n${doc.data()['status']}'),
-                  trailing: Wrap(
-                    spacing: 4,
-                    children: [
-                      if (doc.data()['status'] != 'revoked')
-                        TextButton(
-                          onPressed: () => _change(context, doc, 'revoked'),
-                          child: Text(tr('إيقاف', 'Revoke')),
-                        ),
-                      if (doc.data()['status'] != 'approved')
-                        FilledButton(
-                          onPressed: () => _change(context, doc, 'approved'),
-                          child: Text(tr('اعتماد', 'Approve')),
-                        ),
-                    ],
-                  ),
+          final grouped = <String, _AccountGroup>{};
+          for (final doc in docs) {
+            final data = doc.data();
+            final uid = (data['uid'] ?? '').toString().trim();
+            final email = (data['email'] ?? '').toString().trim();
+            final key = uid.isNotEmpty ? uid : (email.isNotEmpty ? email : doc.id);
+            final existing = grouped[key];
+            if (existing == null) {
+              grouped[key] = _AccountGroup(
+                uid: uid,
+                email: email.isNotEmpty ? email : uid,
+                docs: [doc],
+              );
+            } else {
+              existing.docs.add(doc);
+            }
+          }
+
+          final groups = grouped.values.toList();
+          return ListView.separated(
+            itemCount: groups.length,
+            separatorBuilder: (_, __) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final g = groups[index];
+              final status = g.status;
+              final exp = g.expiresAt;
+              final expired = exp != null && !exp.isAfter(DateTime.now());
+              final plan = SubscriptionPlan.fromId(g.planId);
+
+              return ListTile(
+                title: Text(g.email),
+                subtitle: Text(
+                  '${tr("الحالة", "Status")}: $status'
+                  '${expired ? " (${tr("منتهي", "Expired")})" : ""}\n'
+                  '${tr("الأجهزة", "Devices")}: ${g.docs.length} | '
+                  '${tr("الباقة", "Plan")}: ${plan.label}\n'
+                  '${tr("الانتهاء", "Expires")}: ${_formatDate(exp)}'
+                  '${g.code.isNotEmpty ? " | ${tr("الرمز", "Code")}: ${g.code}" : ""}',
                 ),
-            ],
+                isThreeLine: true,
+                trailing: Wrap(
+                  spacing: 4,
+                  children: [
+                    if (status != 'approved' || expired)
+                      FilledButton(
+                        onPressed: () => _approveGroup(context, g),
+                        child: Text(tr('اعتماد', 'Approve')),
+                      ),
+                    IconButton(
+                      tooltip: tr('تعديل', 'Edit'),
+                      onPressed: () => _editGroup(context, g),
+                      icon: const Icon(Icons.edit),
+                    ),
+                    IconButton(
+                      tooltip: tr('حذف', 'Delete'),
+                      onPressed: () => _deleteGroup(context, g),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ],
+                ),
+              );
+            },
           );
         },
       ),
