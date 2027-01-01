@@ -10,7 +10,9 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:team_app/models/erp_models.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'app_settings.dart';
 import 'security/activation_gate.dart';
@@ -55,8 +57,8 @@ class TeamApp extends StatelessWidget {
         ],
         theme: appSettings.themeData,
         home: ActivationGate(
-          firebaseInitError: firebaseInitError,
-          child: TeamHomeScreen(firebaseInitError: firebaseInitError),
+          firebaseInitError: firebaseError,
+          child: TeamHomeScreen(firebaseInitError: firebaseError),
         ),
       ),
     );
@@ -168,6 +170,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
   MotherLockInfo? _motherInfo;
   String? _motherError;
   bool isLoading = false;
+  bool _updateCheckStarted = false;
   String _deviceId = '';
   String _lastDataSignature = '';
   Map<String, dynamic>? _remoteEdit;
@@ -368,6 +371,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         if (user != null) {
           await _loadLocalSnapshot(user: user);
           await _loadAccountVaultAndSubscribe(user);
+          _scheduleUpdateCheck();
         } else {
           await _loadLocalSnapshot(user: null);
           if (!mounted) return;
@@ -386,6 +390,78 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       const Duration(minutes: 5),
       (_) => unawaited(_fetchExchangeRateFromSpTodayOnly()),
     );
+  }
+
+  void _scheduleUpdateCheck() {
+    if (_updateCheckStarted || widget.firebaseInitError != null) return;
+    _updateCheckStarted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future<void>.delayed(
+        const Duration(seconds: 1),
+        () => unawaited(_checkForAppUpdate()),
+      );
+    });
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    if (!mounted || widget.firebaseInitError != null) return;
+    try {
+      final packageInfo = await PackageInfo.fromPlatform();
+      final currentCode = int.tryParse(packageInfo.buildNumber) ?? 0;
+
+      final snap = await FirebaseFirestore.instance
+          .collection('app_config')
+          .doc('release')
+          .get();
+      final data = snap.data();
+      if (data == null || !mounted) return;
+
+      final latestCode = (data['latestVersionCode'] as num?)?.toInt() ?? 0;
+      final latestName = (data['latestVersionName'] ?? '').toString().trim();
+      final apkUrl = (data['apkUrl'] ?? '').toString().trim();
+      final forceUpdate = data['forceUpdate'] == true;
+      final notesAr = (data['notesAr'] ?? '').toString().trim();
+
+      if (latestCode <= currentCode || apkUrl.isEmpty) return;
+
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: !forceUpdate,
+        builder: (ctx) => PopScope(
+          canPop: !forceUpdate,
+          child: AlertDialog(
+            title: Text(
+              latestName.isEmpty
+                  ? tr('يتوفر تحديث جديد', 'Update available')
+                  : tr('يتوفر تحديث جديد ($latestName)',
+                      'Update available ($latestName)'),
+            ),
+            content: Text(
+              notesAr.isNotEmpty
+                  ? notesAr
+                  : tr('ثبّت الإصدار الأحدث للحصول على آخر التحسينات.',
+                      'Install the latest version for new improvements.'),
+            ),
+            actions: [
+              if (!forceUpdate)
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(tr('لاحقاً', 'Later')),
+                ),
+              FilledButton(
+                onPressed: () async {
+                  final uri = Uri.tryParse(apkUrl);
+                  if (uri != null) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                },
+                child: Text(tr('تحديث الآن', 'Update now')),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   @override
