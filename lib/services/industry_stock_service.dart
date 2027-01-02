@@ -53,7 +53,7 @@ class IndustryStockService {
       }
     }
 
-    if (profile.supportsExpiry) {
+    if (profile.enforceFefoExpiry) {
       final expiry = (attributes['expiryDate'] ?? '').trim();
       if (expiry.isEmpty && type == IndustryType.pharmacy) {
         warnings.add('يُفضل إدخال تاريخ الصلاحية لتفعيل قاعدة FEFO.');
@@ -61,7 +61,8 @@ class IndustryStockService {
     }
 
     if (profile.trackingMode == StockTrackingMode.weightAndLoss) {
-      final loss = double.tryParse((attributes['roastLossPercent'] ?? '').trim());
+      final loss =
+          double.tryParse((attributes['roastLossPercent'] ?? '').trim());
       if (loss != null && (loss < 0 || loss > 45)) {
         warnings.add('نسبة هالك التحميص ($loss%) خارج النطاق المعتاد.');
       }
