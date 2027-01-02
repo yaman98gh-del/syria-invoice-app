@@ -220,6 +220,7 @@ jobs:
           python3 - << 'PY'
           import base64, datetime, json, os, re, tempfile, urllib.request
           from pathlib import Path
+          from urllib.error import HTTPError
 
           sa_raw = os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"].strip()
           sa = json.loads(base64.b64decode(sa_raw).decode("utf-8")) if not sa_raw.lstrip().startswith("{") else json.loads(sa_raw)
@@ -286,25 +287,33 @@ jobs:
               access_token = json.loads(resp.read().decode())["access_token"]
 
           # 1) Update Firestore app_config/release
-          fs_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents/app_config/release"
-          fs_body = json.dumps({
-              "fields": {
-                  "versionCode": {"integerValue": str(version_code)},
-                  "versionName": {"stringValue": version_name},
-                  "apkUrl": {"stringValue": apk_url},
-                  "forceUpdate": {"booleanValue": False},
-                  "commit": {"stringValue": sha_short},
-                  "updatedAt": {"timestampValue": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
-              }
-          }).encode()
+          fields_dict = {
+              "versionCode": {"integerValue": str(version_code)},
+              "versionName": {"stringValue": version_name},
+              "apkUrl": {"stringValue": apk_url},
+              "forceUpdate": {"booleanValue": False},
+              "commit": {"stringValue": sha_short},
+              "updatedAt": {
+                  "timestampValue": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              },
+          }
+          mask = "&".join(f"updateMask.fieldPaths={k}" for k in fields_dict.keys())
+          fs_url = (
+              f"https://firestore.googleapis.com/v1/projects/{project_id}"
+              f"/databases/(default)/documents/app_config/release?{mask}"
+          )
           fs_req = urllib.request.Request(
               fs_url,
-              data=fs_body,
+              data=json.dumps({"fields": fields_dict}).encode(),
               headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
               method="PATCH",
           )
-          with urllib.request.urlopen(fs_req, timeout=30) as resp:
-              print("Firestore updated:", resp.status)
+          try:
+              with urllib.request.urlopen(fs_req, timeout=30) as resp:
+                  print("Firestore updated:", resp.status)
+          except HTTPError as e:
+              print("Firestore error:", e.code, e.read().decode("utf-8", errors="replace"))
+              raise
 
           # 2) Send FCM HTTP v1 notification to topic 'app_updates'
           fcm_url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
@@ -332,8 +341,12 @@ jobs:
               headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
               method="POST",
           )
-          with urllib.request.urlopen(fcm_req, timeout=30) as resp:
-              print("FCM sent:", resp.status)
+          try:
+              with urllib.request.urlopen(fcm_req, timeout=30) as resp:
+                  print("FCM sent:", resp.status)
+          except HTTPError as e:
+              print("FCM error:", e.code, e.read().decode("utf-8", errors="replace"))
+              raise
           PY
 
       - name: Upload APK
