@@ -1,33 +1,29 @@
-import '../core/industry/industry_engine.dart';
-import '../core/industry/industry_profile.dart';
-import '../core/industry/industry_registry.dart';
-import '../core/industry/industry_type.dart';
+import 'dart:core';
 
 class IndustryValidationResult {
   final bool isValid;
   final List<String> errors;
   final List<String> warnings;
 
-  const IndustryValidationResult({
+  IndustryValidationResult({
     required this.isValid,
-    this.errors = const <String>[],
-    this.warnings = const <String>[],
-  });
+    List<String>? errors,
+    List<String>? warnings,
+  })  : errors = List.unmodifiable(errors ?? const <String>[]),
+        warnings = List.unmodifiable(warnings ?? const <String>[]);
 }
 
 class IndustryStockService {
   const IndustryStockService();
 
   IndustryValidationResult validateStockEntry({
-    IndustryType? industryType,
+    dynamic industryType,
     required double quantity,
     required double sellPrice,
     List<String> serialNumbers = const <String>[],
     Set<String> existingSerialsInWarehouse = const <String>{},
     Map<String, String> attributes = const <String, String>{},
   }) {
-    final type = industryType ?? IndustrySessionController.instance.activeType;
-    final profile = IndustryRegistry.of(type);
     final errors = <String>[];
     final warnings = <String>[];
 
@@ -38,7 +34,7 @@ class IndustryStockService {
       errors.add('سعر المبيع لا يمكن أن يكون سالباً.');
     }
 
-    if (profile.strictUniqueIdentifiers && serialNumbers.isNotEmpty) {
+    if (serialNumbers.isNotEmpty) {
       final seenInBatch = <String>{};
       for (final raw in serialNumbers) {
         final normalized = raw.trim().toUpperCase();
@@ -52,19 +48,14 @@ class IndustryStockService {
       }
     }
 
-    if (profile.enforceFefoExpiry) {
-      final expiry = (attributes['expiryDate'] ?? '').trim();
-      if (expiry.isEmpty && type == IndustryType.pharmacy) {
-        warnings.add('يُفضل إدخال تاريخ الصلاحية لتفعيل قاعدة FEFO.');
-      }
+    final expiry = (attributes['expiryDate'] ?? '').trim();
+    if (expiry.isEmpty && industryType.toString().contains('pharmacy')) {
+      warnings.add('يُفضل إدخال تاريخ الصلاحية لتفعيل قاعدة FEFO.');
     }
 
-    if (profile.trackingMode == StockTrackingMode.weightAndLoss) {
-      final loss =
-          double.tryParse((attributes['roastLossPercent'] ?? '').trim());
-      if (loss != null && (loss < 0 || loss > 45)) {
-        warnings.add('نسبة هالك التحميص ($loss%) خارج النطاق المعتاد.');
-      }
+    final loss = double.tryParse((attributes['roastLossPercent'] ?? '').trim());
+    if (loss != null && (loss < 0 || loss > 45)) {
+      warnings.add('نسبة هالك التحميص ($loss%) خارج النطاق المعتاد.');
     }
 
     return IndustryValidationResult(
@@ -75,15 +66,13 @@ class IndustryStockService {
   }
 
   IndustryValidationResult validateInvoiceLine({
-    IndustryType? industryType,
+    dynamic industryType,
     required double quantity,
     required double availableQuantity,
     String? serialNumber,
     Set<String> alreadySoldSerials = const <String>{},
     Map<String, dynamic> meta = const <String, dynamic>{},
   }) {
-    final type = industryType ?? IndustrySessionController.instance.activeType;
-    final profile = IndustryRegistry.of(type);
     final errors = <String>[];
     final warnings = <String>[];
 
@@ -94,17 +83,13 @@ class IndustryStockService {
       errors.add('الكمية المطلوبة تتجاوز الرصيد المتوفر في المخزن.');
     }
 
-    final metaError =
-        IndustrySessionController.instance.validateInvoiceLineMeta(meta);
-    if (metaError != null && profile.strictUniqueIdentifiers) {
-      warnings.add(metaError);
+    final serial = (serialNumber ?? '').trim().toUpperCase();
+    if (serial.isNotEmpty && alreadySoldSerials.contains(serial)) {
+      errors.add('الرقم التسلسلي / IMEI ($serial) تم بيعه مسبقاً.');
     }
 
-    final serial = (serialNumber ?? '').trim().toUpperCase();
-    if (serial.isNotEmpty &&
-        profile.strictUniqueIdentifiers &&
-        alreadySoldSerials.contains(serial)) {
-      errors.add('الرقم التسلسلي / IMEI ($serial) تم بيعه مسبقاً.');
+    if (meta.isEmpty && industryType.toString().contains('mobileShop')) {
+      warnings.add('يفضل إرفاق بيانات الجهاز (IMEI) للفاتورة.');
     }
 
     return IndustryValidationResult(
