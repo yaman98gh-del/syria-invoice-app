@@ -5,6 +5,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/industry/industry_engine.dart';
+import '../core/industry/industry_type.dart';
 import '../security/pin_hasher.dart';
 
 typedef DocMap = Map<String, dynamic>;
@@ -23,6 +25,9 @@ class MotherLockInfo {
   final String deviceId;
   final String primaryMotherDeviceId;
   final bool canAdminUnlockHere;
+  final String branchId;
+  final String branchName;
+  final IndustryType industryType;
 
   const MotherLockInfo({
     required this.status,
@@ -31,6 +36,9 @@ class MotherLockInfo {
     required this.deviceId,
     this.primaryMotherDeviceId = '',
     this.canAdminUnlockHere = false,
+    this.branchId = 'main_branch',
+    this.branchName = 'المخزن الرئيسي',
+    this.industryType = IndustryType.general,
   });
 }
 
@@ -116,9 +124,28 @@ class MotherDeviceService {
     return diff == 0;
   }
 
+  void _bindSessionSafe({
+    required String branchId,
+    required String branchName,
+    required IndustryType industryType,
+    required bool isOwner,
+    String? deviceId,
+  }) {
+    IndustrySessionController.instance.bindActivatedDevice(
+      branchId: branchId.isNotEmpty ? branchId : 'main_branch',
+      branchName: branchName.isNotEmpty ? branchName : 'المخزن الرئيسي',
+      industryType: industryType,
+      isOwner: isOwner,
+      deviceId: deviceId,
+    );
+  }
+
   Future<void> ensureMotherRegistered({
     required User user,
     required String vaultId,
+    String branchId = 'main_branch',
+    String branchName = 'المخزن الرئيسي',
+    IndustryType industryType = IndustryType.general,
   }) async {
     final deviceId = await getOrCreateDeviceId();
     final ref = _vaultRef(_resolveVaultId(vaultId, uid: user.uid));
@@ -145,11 +172,22 @@ class MotherDeviceService {
           'motherLockEnabled': true,
           'motherDeviceId': deviceId,
           'primaryMotherDeviceId': deviceId,
+          'branchId': branchId,
+          'branchName': branchName,
+          'industryType': industryType.code,
           'motherUpdatedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
       );
     });
+
+    _bindSessionSafe(
+      branchId: branchId,
+      branchName: branchName,
+      industryType: industryType,
+      isOwner: true,
+      deviceId: deviceId,
+    );
   }
 
   Stream<MotherLockInfo> watchMotherLock({required String vaultId}) async* {
@@ -163,11 +201,24 @@ class MotherDeviceService {
       final motherDeviceId = (data['motherDeviceId'] ?? '').toString();
       final primaryMotherDeviceId =
           (data['primaryMotherDeviceId'] ?? motherDeviceId).toString();
+      final branchId = (data['branchId'] ?? 'main_branch').toString();
+      final branchName = (data['branchName'] ?? 'المخزن الرئيسي').toString();
+      final industryType =
+          IndustryType.fromCode(data['industryType']?.toString());
 
       final isFirstMotherDevice = primaryMotherDeviceId.isEmpty ||
           primaryMotherDeviceId == myDeviceId;
 
       if (!locked || motherDeviceId.isEmpty) {
+        if (isFirstMotherDevice) {
+          _bindSessionSafe(
+            branchId: branchId,
+            branchName: branchName,
+            industryType: industryType,
+            isOwner: true,
+            deviceId: myDeviceId,
+          );
+        }
         return MotherLockInfo(
           status: MotherLockStatus.inactive,
           ownerUid: ownerUid,
@@ -175,10 +226,22 @@ class MotherDeviceService {
           deviceId: motherDeviceId,
           primaryMotherDeviceId: primaryMotherDeviceId,
           canAdminUnlockHere: isFirstMotherDevice,
+          branchId: branchId,
+          branchName: branchName,
+          industryType: industryType,
         );
       }
 
       final activeHere = motherDeviceId == myDeviceId;
+      if (activeHere) {
+        _bindSessionSafe(
+          branchId: branchId,
+          branchName: branchName,
+          industryType: industryType,
+          isOwner: isFirstMotherDevice,
+          deviceId: myDeviceId,
+        );
+      }
       return MotherLockInfo(
         status: activeHere
             ? MotherLockStatus.activeHere
@@ -188,6 +251,9 @@ class MotherDeviceService {
         deviceId: motherDeviceId,
         primaryMotherDeviceId: primaryMotherDeviceId,
         canAdminUnlockHere: activeHere && isFirstMotherDevice,
+        branchId: branchId,
+        branchName: branchName,
+        industryType: industryType,
       );
     });
   }
@@ -203,6 +269,9 @@ class MotherDeviceService {
     required String vaultId,
     required bool enable,
     String? pin,
+    String? branchId,
+    String? branchName,
+    IndustryType? industryType,
   }) async {
     final deviceId = await getOrCreateDeviceId();
     final ref = _vaultRef(_resolveVaultId(vaultId, uid: user.uid));
@@ -256,6 +325,15 @@ class MotherDeviceService {
               primaryMotherDevice.isNotEmpty ? primaryMotherDevice : deviceId,
           'motherUpdatedAt': FieldValue.serverTimestamp(),
         };
+        if (branchId != null && branchId.isNotEmpty) {
+          payload['branchId'] = branchId;
+        }
+        if (branchName != null && branchName.isNotEmpty) {
+          payload['branchName'] = branchName;
+        }
+        if (industryType != null) {
+          payload['industryType'] = industryType.code;
+        }
         if (pin != null && pin.isNotEmpty) {
           final salt = PinHasher.newSalt();
           payload['motherPinSalt'] = salt;
@@ -348,11 +426,13 @@ class MotherDeviceService {
     String vaultId = '',
     String deviceName = '',
     String code = '',
+    String branchId = '',
+    String branchName = '',
+    IndustryType? industryType,
   }) async {
     final deviceId = await getOrCreateDeviceId();
     final targetVaultId = _resolveVaultId(vaultId, uid: user.uid);
 
-    // منع تسجيل الهاتف الأم نفسه كطلب دخول فرعي
     try {
       final vaultSnap = await _vaultRef(targetVaultId).get();
       final vaultData = vaultSnap.data() ?? <String, dynamic>{};
@@ -380,6 +460,15 @@ class MotherDeviceService {
     if (code.trim().isNotEmpty) {
       payload['code'] = code.trim();
     }
+    if (branchId.trim().isNotEmpty) {
+      payload['branchId'] = branchId.trim();
+    }
+    if (branchName.trim().isNotEmpty) {
+      payload['branchName'] = branchName.trim();
+    }
+    if (industryType != null) {
+      payload['industryType'] = industryType.code;
+    }
 
     await _vaultRequestsCol(targetVaultId).doc(docId).set(
           payload,
@@ -406,6 +495,16 @@ class MotherDeviceService {
       if (!snap.exists || raw == null) return null;
       final out = <String, dynamic>{'id': snap.id};
       out.addAll(raw);
+
+      if ((out['status'] ?? '').toString() == 'approved') {
+        _bindSessionSafe(
+          branchId: (out['branchId'] ?? 'main_branch').toString(),
+          branchName: (out['branchName'] ?? 'المخزن الرئيسي').toString(),
+          industryType: IndustryType.fromCode(out['industryType']?.toString()),
+          isOwner: false,
+          deviceId: resolvedDeviceId,
+        );
+      }
       return out;
     });
   }
@@ -480,6 +579,9 @@ class MotherDeviceService {
     String vaultId = '',
     required String requestId,
     required bool approve,
+    String? branchId,
+    String? branchName,
+    IndustryType? industryType,
   }) async {
     final reviewer = _auth.currentUser;
     if (reviewer == null) {
@@ -502,10 +604,19 @@ class MotherDeviceService {
     }
     final requesterEmail = (reqData['requesterEmail'] ?? '').toString();
     final deviceId = (reqData['deviceId'] ?? '').toString();
+    final resolvedBranchId =
+        (branchId ?? reqData['branchId'] ?? 'main_branch').toString();
+    final resolvedBranchName =
+        (branchName ?? reqData['branchName'] ?? 'المخزن الرئيسي').toString();
+    final resolvedIndustry = industryType ??
+        IndustryType.fromCode(reqData['industryType']?.toString());
     final newStatus = approve ? 'approved' : 'rejected';
 
     await reqRef.update(<String, dynamic>{
       'status': newStatus,
+      'branchId': resolvedBranchId,
+      'branchName': resolvedBranchName,
+      'industryType': resolvedIndustry.code,
       'reviewedByUid': reviewer.uid,
       'reviewedByEmail': reviewer.email ?? '',
       'reviewedAt': FieldValue.serverTimestamp(),
@@ -521,6 +632,9 @@ class MotherDeviceService {
             'deviceId': deviceId,
             'uid': requesterUid,
             'email': requesterEmail,
+            'branchId': resolvedBranchId,
+            'branchName': resolvedBranchName,
+            'industryType': resolvedIndustry.code,
             'status': 'approved',
             'reviewedAt': FieldValue.serverTimestamp(),
           },
@@ -534,6 +648,9 @@ class MotherDeviceService {
         await _db.collection('activated_users').doc(requesterUid).set(
           <String, dynamic>{
             'active': true,
+            'branchId': resolvedBranchId,
+            'branchName': resolvedBranchName,
+            'industryType': resolvedIndustry.code,
             'approvedByUid': reviewer.uid,
             'updatedAt': FieldValue.serverTimestamp(),
           },
