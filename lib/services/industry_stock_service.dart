@@ -1,23 +1,22 @@
-import 'dart:core';
+typedef BatchMap = Map<String, dynamic>;
 
 class IndustryValidationResult {
   final bool isValid;
   final List<String> errors;
   final List<String> warnings;
 
-  IndustryValidationResult({
+  const IndustryValidationResult({
     required this.isValid,
-    List<String>? errors,
-    List<String>? warnings,
-  })  : errors = List.unmodifiable(errors ?? const <String>[]),
-        warnings = List.unmodifiable(warnings ?? const <String>[]);
+    this.errors = const <String>[],
+    this.warnings = const <String>[],
+  });
 }
 
 class IndustryStockService {
   const IndustryStockService();
 
   IndustryValidationResult validateStockEntry({
-    dynamic industryType,
+    Object? industryType,
     required double quantity,
     required double sellPrice,
     List<String> serialNumbers = const <String>[],
@@ -49,7 +48,8 @@ class IndustryStockService {
     }
 
     final expiry = (attributes['expiryDate'] ?? '').trim();
-    if (expiry.isEmpty && industryType.toString().contains('pharmacy')) {
+    final typeName = (industryType ?? '').toString();
+    if (expiry.isEmpty && typeName.contains('pharmacy')) {
       warnings.add('يُفضل إدخال تاريخ الصلاحية لتفعيل قاعدة FEFO.');
     }
 
@@ -66,7 +66,7 @@ class IndustryStockService {
   }
 
   IndustryValidationResult validateInvoiceLine({
-    dynamic industryType,
+    Object? industryType,
     required double quantity,
     required double availableQuantity,
     String? serialNumber,
@@ -88,7 +88,8 @@ class IndustryStockService {
       errors.add('الرقم التسلسلي / IMEI ($serial) تم بيعه مسبقاً.');
     }
 
-    if (meta.isEmpty && industryType.toString().contains('mobileShop')) {
+    final typeName = (industryType ?? '').toString();
+    if (meta.isEmpty && typeName.contains('mobileShop')) {
       warnings.add('يفضل إرفاق بيانات الجهاز (IMEI) للفاتورة.');
     }
 
@@ -99,10 +100,11 @@ class IndustryStockService {
     );
   }
 
-  List> sortBatchesByFefo(
-    List> batches,
-  ) {
-    final copy = batches.map((e) => Map<String, dynamic>.from(e)).toList();
+  List<BatchMap> sortBatchesByFefo(List<BatchMap> batches) {
+    final copy = <BatchMap>[];
+    for (final entry in batches) {
+      copy.add(BatchMap.from(entry));
+    }
     copy.sort((a, b) {
       final da = DateTime.tryParse((a['expiryDate'] ?? '').toString());
       final db = DateTime.tryParse((b['expiryDate'] ?? '').toString());
