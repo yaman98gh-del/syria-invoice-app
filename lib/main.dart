@@ -15,6 +15,10 @@ import 'package:team_app/models/erp_models.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_settings.dart';
+import 'core/industry/industry_engine.dart';
+import 'core/industry/industry_profile.dart';
+import 'core/industry/industry_registry.dart';
+import 'core/industry/industry_type.dart';
 import 'security/activation_gate.dart';
 import 'security/pin_hasher.dart';
 import 'services/mother_device_service.dart';
@@ -37,6 +41,52 @@ Future<void> main() async {
   runApp(TeamApp(firebaseInitError: firebaseError));
 }
 
+IndustryType _mapVerticalToIndustryType(BusinessVertical vertical) {
+  switch (vertical) {
+    case BusinessVertical.general:
+      return IndustryType.general;
+    case BusinessVertical.roastery:
+      return IndustryType.roastery;
+    case BusinessVertical.mobileShop:
+      return IndustryType.mobileShop;
+    case BusinessVertical.laptopComputer:
+      return IndustryType.laptopComputer;
+    case BusinessVertical.homeAppliances:
+      return IndustryType.homeAppliances;
+    case BusinessVertical.supermarket:
+      return IndustryType.supermarket;
+    case BusinessVertical.apparelFootwear:
+      return IndustryType.apparelFootwear;
+    case BusinessVertical.pharmacy:
+      return IndustryType.pharmacy;
+    case BusinessVertical.buildingMaterials:
+      return IndustryType.buildingMaterials;
+  }
+}
+
+BusinessVertical _mapIndustryTypeToVertical(IndustryType type) {
+  switch (type) {
+    case IndustryType.general:
+      return BusinessVertical.general;
+    case IndustryType.roastery:
+      return BusinessVertical.roastery;
+    case IndustryType.mobileShop:
+      return BusinessVertical.mobileShop;
+    case IndustryType.laptopComputer:
+      return BusinessVertical.laptopComputer;
+    case IndustryType.homeAppliances:
+      return BusinessVertical.homeAppliances;
+    case IndustryType.supermarket:
+      return BusinessVertical.supermarket;
+    case IndustryType.apparelFootwear:
+      return BusinessVertical.apparelFootwear;
+    case IndustryType.pharmacy:
+      return BusinessVertical.pharmacy;
+    case IndustryType.buildingMaterials:
+      return BusinessVertical.buildingMaterials;
+  }
+}
+
 class TeamApp extends StatelessWidget {
   final String? firebaseInitError;
   const TeamApp({super.key, this.firebaseInitError});
@@ -44,23 +94,39 @@ class TeamApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: appSettings,
-      builder: (context, _) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: tr('تيم', 'Team'),
-        locale: appSettings.locale,
-        supportedLocales: const [Locale('ar'), Locale('en')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        theme: appSettings.themeData,
-        home: ActivationGate(
-          firebaseInitError: firebaseInitError,
-          child: TeamHomeScreen(firebaseInitError: firebaseInitError),
-        ),
-      ),
+      listenable: Listenable.merge([
+        appSettings,
+        IndustrySessionController.instance,
+      ]),
+      builder: (context, _) {
+        final industryProfile = IndustrySessionController.instance.profile;
+        final baseTheme = appSettings.themeData;
+        final industryTheme = ThemeData(
+          useMaterial3: baseTheme.useMaterial3,
+          brightness: baseTheme.brightness,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: industryProfile.primaryColor,
+            brightness: baseTheme.brightness,
+          ),
+        );
+
+        return MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: tr('تيم', 'Team'),
+          locale: appSettings.locale,
+          supportedLocales: const [Locale('ar'), Locale('en')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          theme: industryTheme,
+          home: ActivationGate(
+            firebaseInitError: firebaseInitError,
+            child: TeamHomeScreen(firebaseInitError: firebaseInitError),
+          ),
+        );
+      },
     );
   }
 }
@@ -87,6 +153,8 @@ class WarehouseStore {
   });
 
   BusinessTemplate get template => BusinessTemplate.forVertical(vertical);
+  IndustryType get industryType => _mapVerticalToIndustryType(vertical);
+  IndustryProfile get industryProfile => IndustryRegistry.of(industryType);
 
   WarehouseProfile toProfile() => WarehouseProfile(
         id: id,
@@ -103,6 +171,7 @@ class WarehouseStore {
         'name': name,
         'branch': branch,
         'vertical': vertical.id,
+        'industryType': industryType.code,
         'phone': phone,
         'address': address,
         'invoiceFooterNote': invoiceFooterNote,
@@ -134,11 +203,19 @@ class WarehouseStore {
       parsedItems.add(ProductItem.fromMap(itemMap, defaultWarehouseId: wId));
     }
 
+    final rawVertical = wMap['vertical']?.toString();
+    final resolvedVertical =
+        (rawVertical != null && rawVertical.isNotEmpty)
+            ? BusinessVertical.fromId(rawVertical)
+            : _mapIndustryTypeToVertical(
+                IndustryType.fromCode(wMap['industryType']?.toString()),
+              );
+
     return WarehouseStore(
       id: wId,
       name: (wMap['name'] ?? 'المخزن الرئيسي').toString(),
       branch: (wMap['branch'] ?? 'الفرع الرئيسي').toString(),
-      vertical: BusinessVertical.fromId(wMap['vertical']?.toString()),
+      vertical: resolvedVertical,
       phone: (wMap['phone'] ?? '').toString(),
       address: (wMap['address'] ?? '').toString(),
       invoiceFooterNote:
@@ -207,6 +284,20 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   WarehouseStore get currentWarehouse => warehouses[activeWarehouseIndex];
 
+  void _syncIndustryWithActiveWarehouse() {
+    final w = currentWarehouse;
+    final session = IndustrySessionController.instance;
+    if (session.isOwner) {
+      session.bindActivatedDevice(
+        branchId: w.id,
+        branchName: '${w.branch} - ${w.name}',
+        industryType: w.industryType,
+        isOwner: true,
+        deviceId: _deviceId.isNotEmpty ? _deviceId : null,
+      );
+    }
+  }
+
   String get _activeVaultId {
     final docId = _accountDocId;
     if (docId != null && docId.isNotEmpty) return docId;
@@ -234,6 +325,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       final payload = {
         'branch': _branchCtrl.text,
         'activeWarehouseIndex': activeWarehouseIndex,
+        'industryType': currentWarehouse.industryType.code,
         'nextInvoiceNumber': _nextInvoiceNumber,
         'warehouses': warehouses.map((w) => w.toMap()).toList(),
         'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
@@ -268,6 +360,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           _cartLines.clear();
           _nextInvoiceNumber = 1001;
         });
+        _syncIndustryWithActiveWarehouse();
         return;
       }
 
@@ -341,12 +434,14 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       _nextInvoiceNumber = (data['nextInvoiceNumber'] as int?) ?? (maxNum + 1);
       if (_nextInvoiceNumber <= maxNum) _nextInvoiceNumber = maxNum + 1;
     });
+    _syncIndustryWithActiveWarehouse();
   }
 
   @override
   void initState() {
     super.initState();
     appSettings.addListener(_onSettingsChanged);
+    IndustrySessionController.instance.addListener(_onSettingsChanged);
     _branchCtrl = TextEditingController(text: 'دمشق - المركز');
     unawaited(_loadLocalSnapshot(user: null));
 
@@ -470,6 +565,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     unawaited(_vaultSub?.cancel());
     unawaited(_motherSub?.cancel());
     appSettings.removeListener(_onSettingsChanged);
+    IndustrySessionController.instance.removeListener(_onSettingsChanged);
     _rateTimer?.cancel();
     _branchCtrl.dispose();
     super.dispose();
@@ -663,6 +759,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         vaultId: 'acc_${user.uid}',
         enable: enable,
         pin: pin,
+        branchId: currentWarehouse.id,
+        branchName: '${currentWarehouse.branch} - ${currentWarehouse.name}',
+        industryType: currentWarehouse.industryType,
       );
       return enable
           ? tr('تم تفعيل الهاتف الأم.', 'Mother phone activated.')
@@ -722,7 +821,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     if (!mounted || _currentUser?.uid != user.uid) return;
     await _runMotherAction(() async {
       await _motherService.forceUnlock(user: user, vaultId: vaultId, pin: pin);
-      return tr('تم فك قفل الهاتف الأم.', 'Mother phone lock released.');
+      return tr('تم فك القفل الإداري.', 'Mother phone lock released.');
     });
   }
 
@@ -878,6 +977,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
         'ownerEmail': user.email,
         'branch': _branchCtrl.text,
         'activeWarehouseIndex': 0,
+        'industryType': IndustryType.general.code,
         'warehouses': emptyWarehouses.map((w) => w.toMap()).toList(),
         'invoices': const [],
         'movements': const [],
@@ -966,6 +1066,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       'ownerEmail': user.email,
       'branch': _branchCtrl.text,
       'activeWarehouseIndex': activeWarehouseIndex,
+      'industryType': currentWarehouse.industryType.code,
       'warehouses': warehouses.map((w) => w.toMap()).toList(),
       'invoices': invoices.take(300).map((e) => e.toMap()).toList(),
       'movements': movements.take(600).map((e) => e.toMap()).toList(),
@@ -1085,8 +1186,116 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
     ));
   }
 
+  Widget _buildIndustryWorkspaceBar() {
+    final session = IndustrySessionController.instance;
+    final profile = session.profile;
+    final colors = Theme.of(context).colorScheme;
+
+    return Container(
+      width: double.infinity,
+      color: colors.surfaceContainerLow,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(profile.icon, size: 18, color: profile.primaryColor),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${profile.titleAr} • ${session.activeBranchName}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                session.isOwner
+                    ? tr('وضع المالك', 'Owner')
+                    : tr('جهاز فرعي', 'Branch device'),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: profile.primaryColor,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          if (profile.posQuickActions.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: profile.posQuickActions.map((action) {
+                  return Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ActionChip(
+                      avatar: Icon(action.icon, size: 16),
+                      label: Text(
+                        action.labelAr,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () {
+                        if (action.presetWeightGrams != null) {
+                          _showSnack(tr(
+                              'وزن سريع جاهز: ${action.presetWeightGrams!.toStringAsFixed(0)}g',
+                              'Weight preset: ${action.presetWeightGrams!.toStringAsFixed(0)}g'));
+                        } else if (action.requiresScanner) {
+                          _showSnack(tr(
+                              'افتح الصنف لاستخدام ${profile.identifierLabelAr}',
+                              'Open an item to use ${profile.identifierLabelAr}'));
+                        } else {
+                          _showStocktakeChecklistSheet(profile);
+                        }
+                      },
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _showStocktakeChecklistSheet(IndustryProfile profile) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr('قائمة تدقيق الجرد (${profile.titleAr})',
+                    'Stocktake checklist (${profile.titleAr})'),
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
+              for (final step in profile.stocktakeChecklistAr)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.check_circle_outline),
+                  title: Text(step),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _addToCartDialog(ProductItem item) {
     final template = currentWarehouse.template;
+    final profile = IndustrySessionController.instance.profile;
     final qtyCtrl = TextEditingController(
       text: item.unit.allowFractions ? '0.5' : '1',
     );
@@ -1115,13 +1324,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 border: const OutlineInputBorder(),
               ),
             ),
-            if (template.requireSerialPerUnit) ...[
+            if (template.requireSerialPerUnit ||
+                profile.supportsWarranty) ...[
               const SizedBox(height: 10),
               TextField(
                 controller: serialCtrl,
                 decoration: InputDecoration(
-                  labelText: tr('IMEI / الرقم التسلسلي (اختياري)',
-                      'IMEI / serial number (optional)'),
+                  labelText: profile.identifierLabelAr,
                   border: const OutlineInputBorder(),
                 ),
               ),
@@ -1239,7 +1448,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   ),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<PaymentMethod>(
-                    initialValue: paymentMethod,
+                    value: paymentMethod,
                     decoration: InputDecoration(
                       labelText: tr('طريقة الدفع', 'Payment method'),
                       border: const OutlineInputBorder(),
@@ -1487,7 +1696,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<BusinessVertical>(
-                  initialValue: selectedVertical,
+                  value: selectedVertical,
                   decoration: InputDecoration(
                     labelText: tr('قالب المهنة / النشاط', 'Business template'),
                     border: const OutlineInputBorder(),
@@ -1522,6 +1731,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   ));
                   activeWarehouseIndex = warehouses.length - 1;
                 });
+                _syncIndustryWithActiveWarehouse();
                 await _persistAllState();
                 if (ctx.mounted) Navigator.pop(ctx);
               },
@@ -1641,7 +1851,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: DropdownButtonFormField<UnitType>(
-                        initialValue: unit,
+                        value: unit,
                         decoration: InputDecoration(
                           labelText: tr('الوحدة', 'Unit'),
                           border: const OutlineInputBorder(),
@@ -1863,7 +2073,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: DropdownButtonFormField<UnitType>(
-                          initialValue: unit,
+                          value: unit,
                           decoration: InputDecoration(
                             labelText: tr('الوحدة', 'Unit'),
                             border: const OutlineInputBorder(),
@@ -2298,12 +2508,13 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
           return Card(
             child: ListTile(
               title: Text(w.name),
-              subtitle: Text('${w.branch} • ${w.vertical.label}'),
+              subtitle: Text('${w.branch} • ${w.industryProfile.titleAr}'),
               trailing: i == activeWarehouseIndex
                   ? const Icon(Icons.check_circle, color: Color(0xFF1B5E20))
                   : null,
               onTap: () async {
                 setState(() => activeWarehouseIndex = i);
+                _syncIndustryWithActiveWarehouse();
                 await _persistAllState();
               },
             ),
@@ -2406,9 +2617,10 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final profile = IndustrySessionController.instance.profile;
     final tabs = [
-      tr('المخزون والبيع', 'Stock & sales'),
-      tr('الفواتير والتقارير', 'Invoices & reports'),
+      profile.stockTabLabelAr,
+      profile.invoiceTabLabelAr,
       tr('المخازن والفرع', 'Warehouses & branch'),
       tr('حساب غوغل', 'Google account'),
     ];
@@ -2504,7 +2716,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                   foregroundColor: colors.onPrimaryContainer,
                   onPressed: () => _addOrRestockDialog(),
                   icon: const Icon(Icons.add),
-                  label: Text(tr('إضافة صنف', 'Add item')),
+                  label: Text(tr('إضافة ${profile.itemLabelAr}',
+                      'Add ${profile.itemLabelAr}')),
                 ),
               ],
             )
@@ -2512,6 +2725,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       body: Column(
         children: [
           _buildRemoteEditBanner(),
+          _buildIndustryWorkspaceBar(),
           Container(
             width: double.infinity,
             color: colors.secondaryContainer,
