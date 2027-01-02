@@ -43,49 +43,45 @@ Future<void> main() async {
 }
 
 IndustryType _mapVerticalToIndustryType(BusinessVertical vertical) {
-  switch (vertical) {
-    case BusinessVertical.general:
-      return IndustryType.general;
-    case BusinessVertical.roastery:
+  switch (vertical.id) {
+    case 'roastery':
       return IndustryType.roastery;
-    case BusinessVertical.mobileShop:
+    case 'mobile_shop':
+    case 'mobiles':
       return IndustryType.mobileShop;
-    case BusinessVertical.laptopComputer:
+    case 'laptop_computer':
+    case 'electronics':
       return IndustryType.laptopComputer;
-    case BusinessVertical.homeAppliances:
+    case 'home_appliances':
       return IndustryType.homeAppliances;
-    case BusinessVertical.supermarket:
+    case 'supermarket':
       return IndustryType.supermarket;
-    case BusinessVertical.apparelFootwear:
+    case 'apparel_footwear':
+    case 'clothing':
       return IndustryType.apparelFootwear;
-    case BusinessVertical.pharmacy:
+    case 'pharmacy':
       return IndustryType.pharmacy;
-    case BusinessVertical.buildingMaterials:
+    case 'building_materials':
+    case 'construction':
       return IndustryType.buildingMaterials;
+    default:
+      return IndustryType.general;
   }
 }
 
 BusinessVertical _mapIndustryTypeToVertical(IndustryType type) {
-  switch (type) {
-    case IndustryType.general:
-      return BusinessVertical.general;
-    case IndustryType.roastery:
-      return BusinessVertical.roastery;
-    case IndustryType.mobileShop:
-      return BusinessVertical.mobileShop;
-    case IndustryType.laptopComputer:
-      return BusinessVertical.laptopComputer;
-    case IndustryType.homeAppliances:
-      return BusinessVertical.homeAppliances;
-    case IndustryType.supermarket:
-      return BusinessVertical.supermarket;
-    case IndustryType.apparelFootwear:
-      return BusinessVertical.apparelFootwear;
-    case IndustryType.pharmacy:
-      return BusinessVertical.pharmacy;
-    case IndustryType.buildingMaterials:
-      return BusinessVertical.buildingMaterials;
-  }
+  final targetId = switch (type) {
+    IndustryType.general => 'general',
+    IndustryType.roastery => 'roastery',
+    IndustryType.mobileShop => 'mobile_shop',
+    IndustryType.laptopComputer => 'laptop_computer',
+    IndustryType.homeAppliances => 'home_appliances',
+    IndustryType.supermarket => 'supermarket',
+    IndustryType.apparelFootwear => 'apparel_footwear',
+    IndustryType.pharmacy => 'pharmacy',
+    IndustryType.buildingMaterials => 'building_materials',
+  };
+  return BusinessVertical.fromId(targetId);
 }
 
 class TeamApp extends StatelessWidget {
