@@ -223,7 +223,6 @@ class MotherDeviceService {
       final primaryMotherDevice =
           (data['primaryMotherDeviceId'] ?? currentMotherDevice).toString();
 
-      // فقط أول جهاز فعّل الهاتف الأم على هذا الحساب يملك صلاحية التفعيل أو الإلغاء
       if (primaryMotherDevice.isNotEmpty &&
           primaryMotherDevice != deviceId) {
         throw const MotherLockException(
@@ -308,7 +307,6 @@ class MotherDeviceService {
     final primaryMotherDevice =
         (data['primaryMotherDeviceId'] ?? currentMotherDevice).toString();
 
-    // منع الجهاز الثالثي وما فوقه من فك القفل الإداري
     if (primaryMotherDevice.isNotEmpty && primaryMotherDevice != deviceId) {
       throw const MotherLockException(
         'NOT_PRIMARY_MOTHER_DEVICE',
@@ -353,6 +351,20 @@ class MotherDeviceService {
   }) async {
     final deviceId = await getOrCreateDeviceId();
     final targetVaultId = _resolveVaultId(vaultId, uid: user.uid);
+
+    // منع تسجيل الهاتف الأم نفسه كطلب دخول فرعي
+    try {
+      final vaultSnap = await _vaultRef(targetVaultId).get();
+      final vaultData = vaultSnap.data() ?? <String, dynamic>{};
+      final primaryMother =
+          (vaultData['primaryMotherDeviceId'] ?? vaultData['motherDeviceId'] ?? '')
+              .toString()
+              .trim();
+      if (primaryMother.isNotEmpty && primaryMother == deviceId) {
+        return;
+      }
+    } catch (_) {}
+
     final docId = _requestDocId(user.uid, deviceId);
 
     final payload = <String, dynamic>{
@@ -414,21 +426,54 @@ class MotherDeviceService {
     return list;
   }
 
+  Stream<DocList> _watchFilteredRequests({
+    required String vaultId,
+    required bool pendingOnly,
+  }) async* {
+    final targetVaultId = _resolveVaultId(vaultId);
+    final myDeviceId = await getOrCreateDeviceId();
+
+    String primaryMotherId = '';
+    try {
+      final vaultSnap = await _vaultRef(targetVaultId).get();
+      final data = vaultSnap.data() ?? <String, dynamic>{};
+      primaryMotherId =
+          (data['primaryMotherDeviceId'] ?? data['motherDeviceId'] ?? '')
+              .toString()
+              .trim();
+    } catch (_) {}
+
+    final Query<DocMap> query = pendingOnly
+        ? _vaultRequestsCol(targetVaultId)
+            .where('status', isEqualTo: 'pending')
+        : _vaultRequestsCol(targetVaultId);
+
+    yield* query.snapshots().map((snap) {
+      final sorted = _sortByRequestedAtDesc(snap);
+      return sorted.where((req) {
+        final reqDeviceId = (req['deviceId'] ?? '').toString().trim();
+        if (reqDeviceId.isEmpty) return true;
+        if (primaryMotherId.isNotEmpty && reqDeviceId == primaryMotherId) {
+          return false;
+        }
+        if (reqDeviceId == myDeviceId) {
+          return false;
+        }
+        return true;
+      }).toList();
+    });
+  }
+
   Stream<DocList> watchPendingAccessRequests({
     String vaultId = '',
   }) {
-    final targetVaultId = _resolveVaultId(vaultId);
-    return _vaultRequestsCol(targetVaultId)
-        .where('status', isEqualTo: 'pending')
-        .snapshots()
-        .map(_sortByRequestedAtDesc);
+    return _watchFilteredRequests(vaultId: vaultId, pendingOnly: true);
   }
 
   Stream<DocList> watchAllAccessRequests({
     String vaultId = '',
   }) {
-    final targetVaultId = _resolveVaultId(vaultId);
-    return _vaultRequestsCol(targetVaultId).snapshots().map(_sortByRequestedAtDesc);
+    return _watchFilteredRequests(vaultId: vaultId, pendingOnly: false);
   }
 
   Future<void> reviewAccessRequest({
@@ -449,6 +494,12 @@ class MotherDeviceService {
     final reqSnap = await reqRef.get();
     final reqData = reqSnap.data() ?? <String, dynamic>{};
     final requesterUid = (reqData['requesterUid'] ?? '').toString();
+    if (requesterUid.isNotEmpty && requesterUid != reviewer.uid) {
+      throw const MotherLockException(
+        'NOT_OWNER_ACCOUNT',
+        'لا يمكنك الموافقة على جهاز يخص حساباً آخر.',
+      );
+    }
     final requesterEmail = (reqData['requesterEmail'] ?? '').toString();
     final deviceId = (reqData['deviceId'] ?? '').toString();
     final newStatus = approve ? 'approved' : 'rejected';
@@ -475,9 +526,7 @@ class MotherDeviceService {
           },
           SetOptions(merge: true),
         );
-      } catch (_) {
-        // لا نُفشل اعتماد الجهاز الفرعي إذا كانت قواعد device_activations مقيّدة.
-      }
+      } catch (_) {}
     }
 
     if (approve && requesterUid.isNotEmpty) {
@@ -490,9 +539,7 @@ class MotherDeviceService {
           },
           SetOptions(merge: true),
         );
-      } catch (_) {
-        // لا نُفشل اعتماد الجهاز الفرعي إذا كانت قواعد activated_users مقتصرة على المالك.
-      }
+      } catch (_) {}
     }
   }
 
@@ -504,7 +551,6 @@ class MotherDeviceService {
     await _vaultRequestsCol(targetVaultId).doc(requestId).delete();
   }
 
-  /// اعتماد أو رفض تعديلات المخزون القادمة من جهاز ثانوي/ثالثي
   Future<void> reviewInventoryChangeRequest({
     required String vaultId,
     required String changeRequestId,
