@@ -21,6 +21,7 @@ import 'core/industry/industry_registry.dart';
 import 'core/industry/industry_type.dart';
 import 'security/activation_gate.dart';
 import 'security/pin_hasher.dart';
+import 'services/industry_stock_service.dart';
 import 'services/mother_device_service.dart';
 
 typedef VaultMap = Map<String, dynamic>;
@@ -204,12 +205,11 @@ class WarehouseStore {
     }
 
     final rawVertical = wMap['vertical']?.toString();
-    final resolvedVertical =
-        (rawVertical != null && rawVertical.isNotEmpty)
-            ? BusinessVertical.fromId(rawVertical)
-            : _mapIndustryTypeToVertical(
-                IndustryType.fromCode(wMap['industryType']?.toString()),
-              );
+    final resolvedVertical = (rawVertical != null && rawVertical.isNotEmpty)
+        ? BusinessVertical.fromId(rawVertical)
+        : _mapIndustryTypeToVertical(
+            IndustryType.fromCode(wMap['industryType']?.toString()),
+          );
 
     return WarehouseStore(
       id: wId,
@@ -235,6 +235,7 @@ class TeamHomeScreen extends StatefulWidget {
 
 class _TeamHomeScreenState extends State<TeamHomeScreen> {
   final ImagePicker _picker = ImagePicker();
+  final IndustryStockService _stockService = const IndustryStockService();
   final GoogleSignIn _googleSignIn = GoogleSignIn();
 
   int _selectedTab = 0;
@@ -1135,8 +1136,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       final file = await _picker.pickImage(source: source, imageQuality: 75);
       return file?.path;
     } catch (e) {
-      _showSnack(tr(
-          'تعذر فتح الكاميرا: $e', 'Could not open the camera: $e'));
+      _showSnack(
+          tr('تعذر فتح الكاميرا: $e', 'Could not open the camera: $e'));
       return null;
     }
   }
@@ -1521,16 +1522,47 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           'inv_${DateTime.now().millisecondsSinceEpoch}';
                       final invNumber = _nextInvoiceNumber++;
 
+                      final soldSerials = <String>{};
+                      for (final prevInv in invoices) {
+                        if (prevInv.warehouseId != currentWarehouse.id) continue;
+                        for (final prevLine in prevInv.lines) {
+                          final sn = (prevLine.serialNumber ?? '')
+                              .trim()
+                              .toUpperCase();
+                          if (sn.isNotEmpty) soldSerials.add(sn);
+                        }
+                      }
+
+                      final allWarnings = <String>[];
                       for (final line in _cartLines) {
                         final idx = currentWarehouse.items
                             .indexWhere((p) => p.id == line.itemId);
-                        if (idx == -1 ||
-                            currentWarehouse.items[idx].quantity <
-                                line.quantity) {
-                          _showSnack(tr('الكمية غير كافية للصنف: ${line.itemName}',
-                              'Not enough stock for: ${line.itemName}'));
+                        final availableQty = idx == -1
+                            ? 0.0
+                            : currentWarehouse.items[idx].quantity;
+
+                        final check = _stockService.validateInvoiceLine(
+                          industryType: currentWarehouse.industryType,
+                          quantity: line.quantity,
+                          availableQuantity: availableQty,
+                          serialNumber: line.serialNumber,
+                          alreadySoldSerials: soldSerials,
+                          meta: {
+                            if (line.serialNumber != null)
+                              'imei': line.serialNumber,
+                            if (line.serialNumber != null)
+                              'serialNumber': line.serialNumber,
+                            'unitType': line.unit.label,
+                            'weightGrams': line.quantity * 1000,
+                          },
+                        );
+
+                        if (!check.isValid) {
+                          _showSnack(
+                              '${line.itemName}: ${check.errors.first}');
                           return;
                         }
+                        allWarnings.addAll(check.warnings);
                       }
 
                       final record = InvoiceRecord(
@@ -1561,8 +1593,20 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           final item = currentWarehouse.items[itemIdx];
                           final updatedQty = (item.quantity - line.quantity)
                               .clamp(0.0, double.infinity);
-                          currentWarehouse.items[itemIdx] =
-                              item.copyWith(quantity: updatedQty);
+                          final updatedSerials =
+                              List<String>.from(item.serialNumbers);
+                          if (line.serialNumber != null &&
+                              line.serialNumber!.trim().isNotEmpty) {
+                            updatedSerials.removeWhere(
+                              (s) =>
+                                  s.trim().toUpperCase() ==
+                                  line.serialNumber!.trim().toUpperCase(),
+                            );
+                          }
+                          currentWarehouse.items[itemIdx] = item.copyWith(
+                            quantity: updatedQty,
+                            serialNumbers: updatedSerials,
+                          );
                           _recordMovement(
                             item: item,
                             type: StockMovementType.saleOut,
@@ -1578,6 +1622,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
 
                       await _persistAllState();
                       if (ctx.mounted) Navigator.pop(ctx);
+                      if (allWarnings.isNotEmpty) {
+                        _showSnack(allWarnings.first);
+                      }
                       _showInvoicePreviewDialog(record);
                     },
                     icon: const Icon(Icons.receipt_long),
@@ -1673,8 +1720,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(tr(
-              'إضافة مخزن / متجر جديد', 'New warehouse / store')),
+          title: Text(tr('إضافة مخزن / متجر جديد', 'New warehouse / store')),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -2161,21 +2207,64 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                     final qty = double.tryParse(qtyCtrl.text.trim()) ?? 0;
                     final cost = double.tryParse(costCtrl.text.trim()) ?? 0;
                     final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
-                    if (qty <= 0) return;
+
+                    final attrs = <String, String>{};
+                    if (!isRestock) {
+                      for (final entry in attrCtrls.entries) {
+                        final val = entry.value.text.trim();
+                        if (val.isNotEmpty) attrs[entry.key] = val;
+                      }
+                    } else {
+                      attrs.addAll(target.attributes);
+                    }
+
+                    final incomingSerials = serialCtrl.text
+                        .split(',')
+                        .map((s) => s.trim())
+                        .where((s) => s.isNotEmpty)
+                        .toList();
+
+                    final existingSerials = <String>{};
+                    for (final wItem in currentWarehouse.items) {
+                      for (final sn in wItem.serialNumbers) {
+                        final norm = sn.trim().toUpperCase();
+                        if (norm.isNotEmpty) existingSerials.add(norm);
+                      }
+                    }
+
+                    final effectiveSellPrice =
+                        price >= 0 ? price : (target?.sellPrice ?? -1);
+
+                    final check = _stockService.validateStockEntry(
+                      industryType: currentWarehouse.industryType,
+                      quantity: qty,
+                      sellPrice: effectiveSellPrice,
+                      serialNumbers: incomingSerials,
+                      existingSerialsInWarehouse: existingSerials,
+                      attributes: attrs,
+                    );
+
+                    if (!check.isValid) {
+                      _showSnack(check.errors.first);
+                      return;
+                    }
+                    if (!isRestock && nameCtrl.text.trim().isEmpty) {
+                      _showSnack(tr('أدخل اسم الصنف أولاً.',
+                          'Enter the item name first.'));
+                      return;
+                    }
 
                     setState(() {
                       if (target != null) {
                         final idx = currentWarehouse.items
                             .indexWhere((p) => p.id == target.id);
                         final newSerials =
-                            List<String>.from(target.serialNumbers);
-                        if (serialCtrl.text.trim().isNotEmpty) {
-                          newSerials.add(serialCtrl.text.trim());
-                        }
+                            List<String>.from(target.serialNumbers)
+                              ..addAll(incomingSerials);
                         final updated = target.copyWith(
                           quantity: target.quantity + qty,
                           costPrice: cost > 0 ? cost : target.costPrice,
-                          sellPrice: price >= 0 ? price : target.sellPrice,
+                          sellPrice: effectiveSellPrice,
                           imageUrl: pickedImagePath ?? target.imageUrl,
                           serialNumbers: newSerials,
                         );
@@ -2184,18 +2273,12 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           item: updated,
                           type: StockMovementType.stockIn,
                           delta: qty,
-                          serialNumber: serialCtrl.text.trim().isEmpty
+                          serialNumber: incomingSerials.isEmpty
                               ? null
-                              : serialCtrl.text.trim(),
+                              : incomingSerials.first,
                           note: 'إدخال بضاعة',
                         );
                       } else {
-                        if (nameCtrl.text.trim().isEmpty || price < 0) return;
-                        final attrs = <String, String>{};
-                        for (final entry in attrCtrls.entries) {
-                          final val = entry.value.text.trim();
-                          if (val.isNotEmpty) attrs[entry.key] = val;
-                        }
                         final newItem = ProductItem(
                           id: 'p_${DateTime.now().millisecondsSinceEpoch}',
                           warehouseId: currentWarehouse.id,
@@ -2207,11 +2290,9 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           unit: unit,
                           quantity: qty,
                           costPrice: cost,
-                          sellPrice: price,
+                          sellPrice: effectiveSellPrice,
                           imageUrl: pickedImagePath,
-                          serialNumbers: serialCtrl.text.trim().isEmpty
-                              ? const []
-                              : [serialCtrl.text.trim()],
+                          serialNumbers: incomingSerials,
                           attributes: attrs,
                         );
                         currentWarehouse.items.add(newItem);
@@ -2219,12 +2300,18 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                           item: newItem,
                           type: StockMovementType.stockIn,
                           delta: qty,
+                          serialNumber: incomingSerials.isEmpty
+                              ? null
+                              : incomingSerials.first,
                           note: 'إضافة صنف جديد',
                         );
                       }
                     });
                     await _persistAllState();
                     if (ctx.mounted) Navigator.pop(ctx);
+                    if (check.warnings.isNotEmpty) {
+                      _showSnack(check.warnings.first);
+                    }
                   },
                   child: Text(isRestock
                       ? tr('تأكيد الإدخال', 'Confirm restock')
@@ -2579,8 +2666,7 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
                             ),
                             title: Text(tr('طلبات دخول الحسابات',
                                 'Account access requests')),
-                            subtitle: Text(tr(
-                                'موافقة أو رفض من الهاتف الأم',
+                            subtitle: Text(tr('موافقة أو رفض من الهاتف الأم',
                                 'Approve or reject from mother phone')),
                             onTap: () => Navigator.push(
                               context,
@@ -2768,7 +2854,8 @@ class _TeamHomeScreenState extends State<TeamHomeScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Flexible(
-                    child: Text(tr('قيمة المخزون الحالي', 'Current stock value'))),
+                    child: Text(
+                        tr('قيمة المخزون الحالي', 'Current stock value'))),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
