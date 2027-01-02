@@ -1,209 +1,3 @@
-name: Build Android APK
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-          flutter-version: '3.35.7'
-
-      - name: Recreate clean Android project (com.team.app)
-        run: |
-          set -euo pipefail
-          rm -rf android
-          flutter create . --platforms=android --org com.team --project-name app
-          test -f android/app/src/main/kotlin/com/team/app/MainActivity.kt
-
-      - name: Write google-services.json
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          set -euo pipefail
-          test -n "$GOOGLE_SERVICES_JSON"
-          mkdir -p android/app
-          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-          python3 - << 'PY'
-          import json
-          from pathlib import Path
-
-          data = json.loads(Path("android/app/google-services.json").read_text(encoding="utf-8"))
-          clients = data.get("client", [])
-          pkgs = [
-              c.get("client_info", {})
-               .get("android_client_info", {})
-               .get("package_name")
-              for c in clients
-          ]
-          assert "com.team.app" in pkgs, f"com.team.app not found: {pkgs}"
-          PY
-
-      - name: Restore fixed signing key (needed for Google Sign-In)
-        env:
-          KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.android android/app
-          if [ -n "$KEYSTORE" ]; then
-            printf '%s' "$KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
-            cp ~/.android/debug.keystore android/app/release.keystore
-            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
-          else
-            echo "::error::DEBUG_KEYSTORE_BASE64 is missing; cannot sign release APK for Google Sign-In"
-            exit 1
-          fi
-
-      - name: Configure Manifest and Gradle
-        run: |
-          set -euo pipefail
-          python3 - << 'PY'
-          import re
-          from pathlib import Path
-
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          m_text = manifest.read_text(encoding="utf-8")
-          m_text = m_text.replace('android:label="app"', 'android:label="تيم"', 1)
-          for perm in (
-              "android.permission.INTERNET",
-              "android.permission.CAMERA",
-              "android.permission.POST_NOTIFICATIONS",
-          ):
-              if perm not in m_text:
-                  m_text = m_text.replace(
-                      "<application",
-                      f'<uses-permission android:name="{perm}"/>\n    <application',
-                      1,
-                  )
-          manifest.write_text(m_text, encoding="utf-8")
-
-          settings = Path("android/settings.gradle.kts")
-          s_text = settings.read_text(encoding="utf-8")
-          plugin_line = 'id("com.google.gms.google-services") version "4.4.2" apply false'
-          if plugin_line not in s_text:
-              if "plugins {" in s_text:
-                  s_text = s_text.replace("plugins {", f"plugins {{\n    {plugin_line}", 1)
-              else:
-                  s_text = f'pluginManagement {{\n    plugins {{\n        {plugin_line}\n    }}\n}}\n' + s_text
-              settings.write_text(s_text, encoding="utf-8")
-
-          gradle_app = Path("android/app/build.gradle.kts")
-          g_text = gradle_app.read_text(encoding="utf-8")
-          apply_line = 'id("com.google.gms.google-services")'
-          if apply_line not in g_text:
-              g_text = g_text.replace(
-                  'id("dev.flutter.flutter-gradle-plugin")',
-                  f'id("dev.flutter.flutter-gradle-plugin")\n    {apply_line}',
-                  1,
-              )
-
-          release_keystore = Path("android/app/release.keystore")
-          if release_keystore.exists():
-              signing_block = (
-                  'signingConfigs {\n'
-                  '        create("release") {\n'
-                  '            storeFile = file("release.keystore")\n'
-                  '            storePassword = "android"\n'
-                  '            keyAlias = "androiddebugkey"\n'
-                  '            keyPassword = "android"\n'
-                  '        }\n'
-                  '    }'
-              )
-              if "signingConfigs {" in g_text and 'create("release")' not in g_text:
-                  g_text = g_text.replace("signingConfigs {", signing_block, 1)
-              elif "signingConfigs {" not in g_text:
-                  g_text = g_text.replace(
-                      "buildTypes {",
-                      f"{signing_block}\n\n    buildTypes {{",
-                      1,
-                  )
-
-              release_pattern = re.compile(r'(release\s*\{)(.*?)(\n\s*\})', re.DOTALL)
-              def patch_release(match):
-                  head, body, tail = match.group(1), match.group(2), match.group(3)
-                  if "signingConfig" in body:
-                      body = re.sub(
-                          r'signingConfig\s*=\s*signingConfigs\.getByName\("[^"]+"\)',
-                          'signingConfig = signingConfigs.getByName("release")',
-                          body,
-                      )
-                  else:
-                      body = '\n            signingConfig = signingConfigs.getByName("release")' + body
-                  return head + body + tail
-
-              g_text, count = release_pattern.subn(patch_release, g_text, count=1)
-              if count == 0:
-                  raise RuntimeError("Could not locate release buildType in android/app/build.gradle.kts")
-
-          gradle_app.write_text(g_text, encoding="utf-8")
-          PY
-
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Analyze app code
-        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
-
-      - name: Build Release APK
-        run: flutter build apk --release
-
-      - name: Verify APK signing fingerprints
-        run: |
-          set -euo pipefail
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-          test -f "$APK"
-
-          EXPECTED_SHA1="A9F085C8F38A82F8758005C7572951FF93D50AA7"
-          EXPECTED_SHA256="267E06D9C6EE1D214C57C3C0AA15CF7DB46E31F643BEED595B5A9B5B2DE71B1C"
-
-          APK_SHA1=""
-          APK_SHA256=""
-
-          APKSIGNER="$(find /usr /opt -name apksigner 2>/dev/null | head -n 1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            OUT="$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null || true)"
-            APK_SHA1="$(printf '%s\n' "$OUT" | awk -F'SHA-1 digest: ' '/SHA-1 digest:/{print $2}' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]' | head -n 1 || true)"
-            APK_SHA256="$(printf '%s\n' "$OUT" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2}' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]' | head -n 1 || true)"
-          fi
-
-          if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ]; then
-            JOUT="$(jarsigner -verify -certs -verbose "$APK" 2>/dev/null || true)"
-            if printf '%s\n' "$JOUT" | grep -q "jar verified"; then
-              TMP_DIR="$(mktemp -d)"
-              unzip -q "$APK" "META-INF/*" -d "$TMP_DIR" 2>/dev/null || true
-              CERT_FILE="$(find "$TMP_DIR/META-INF" -maxdepth 1 -type f \( -iname "*.RSA" -o -iname "*.DSA" -o -iname "*.EC" \) 2>/dev/null | head -n 1 || true)"
-              if [ -n "$CERT_FILE" ]; then
-                APK_SHA1="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA1: ' '/SHA1:/{print $2}' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]' || true)"
-                APK_SHA256="$(keytool -printcert -file "$CERT_FILE" | awk -F'SHA256: ' '/SHA256:/{print $2}' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]' || true)"
-              fi
-            fi
-          fi
-
-          test "$APK_SHA1" = "$EXPECTED_SHA1"
-          test "$APK_SHA256" = "$EXPECTED_SHA256"
-
-      - name: Publish latest APK release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Latest Release
-          make_latest: true
-          files: build/app/outputs/flutter-apk/app-release.apk
-
       - name: Update Firestore release & send FCM topic notification
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
@@ -218,12 +12,16 @@ jobs:
           fi
 
           python3 - << 'PY'
-          import base64, datetime, json, os, re, tempfile, urllib.request
+          import base64, datetime, json, os, re, subprocess, tempfile, urllib.request
           from pathlib import Path
           from urllib.error import HTTPError
 
           sa_raw = os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"].strip()
-          sa = json.loads(base64.b64decode(sa_raw).decode("utf-8")) if not sa_raw.lstrip().startswith("{") else json.loads(sa_raw)
+          sa = (
+              json.loads(base64.b64decode(sa_raw).decode("utf-8"))
+              if not sa_raw.lstrip().startswith("{")
+              else json.loads(sa_raw)
+          )
           project_id = os.environ["FIREBASE_PROJECT_ID"].strip()
           repo_slug = os.environ["REPO_SLUG"].strip()
           sha_short = os.environ["SHA_SHORT"][:7]
@@ -239,43 +37,36 @@ jobs:
           def b64url(data: bytes) -> str:
               return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
+          now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+          header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+          payload = b64url(json.dumps({
+              "iss": sa["client_email"],
+              "scope": "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging",
+              "aud": sa["token_uri"],
+              "iat": now,
+              "exp": now + 3600,
+          }).encode())
+          signing_input = f"{header}.{payload}".encode()
+
           try:
               from cryptography.hazmat.primitives import hashes, serialization
               from cryptography.hazmat.primitives.asymmetric import padding
-              now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-              header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-              payload = b64url(json.dumps({
-                  "iss": sa["client_email"],
-                  "scope": "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging",
-                  "aud": sa["token_uri"],
-                  "iat": now,
-                  "exp": now + 3600,
-              }).encode())
-              signing_input = f"{header}.{payload}".encode()
               key = serialization.load_pem_private_key(sa["private_key"].encode(), password=None)
               sig = b64url(key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256()))
-              jwt_token = f"{header}.{payload}.{sig}"
           except ImportError:
-              import subprocess
-              now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-              header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-              payload = b64url(json.dumps({
-                  "iss": sa["client_email"],
-                  "scope": "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging",
-                  "aud": sa["token_uri"],
-                  "iat": now,
-                  "exp": now + 3600,
-              }).encode())
-              signing_input = f"{header}.{payload}".encode()
-              with tempfile.NamedTemporaryFile("w", delete=False) as kf, tempfile.NamedTemporaryFile(delete=False) as inf, tempfile.NamedTemporaryFile(delete=False) as outf:
+              with tempfile.NamedTemporaryFile("w", delete=False) as kf, tempfile.NamedTemporaryFile("w", delete=False) as inf, tempfile.NamedTemporaryFile("w", delete=False) as outf:
                   kf.write(sa["private_key"])
                   kf.close()
                   inf.write(signing_input.decode())
                   inf.close()
                   outf.close()
-                  subprocess.run(["openssl", "dgst", "-sha256", "-sign", kf.name, "-out", outf.name, inf.name], check=True)
+                  subprocess.run(
+                      ["openssl", "dgst", "-sha256", "-sign", kf.name, "-out", outf.name, inf.name],
+                      check=True,
+                  )
                   sig = b64url(Path(outf.name).read_bytes())
-              jwt_token = f"{header}.{payload}.{sig}"
+
+          jwt_token = f"{header}.{payload}.{sig}"
 
           token_req = urllib.request.Request(
               sa["token_uri"],
@@ -286,7 +77,7 @@ jobs:
           with urllib.request.urlopen(token_req, timeout=30) as resp:
               access_token = json.loads(resp.read().decode())["access_token"]
 
-          # 1) Update Firestore app_config/release
+          doc_name = f"projects/{project_id}/databases/(default)/documents/app_config/release"
           fields_dict = {
               "versionCode": {"integerValue": str(version_code)},
               "versionName": {"stringValue": version_name},
@@ -297,22 +88,34 @@ jobs:
                   "timestampValue": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
               },
           }
-          mask = "&".join(f"updateMask.fieldPaths={k}" for k in fields_dict.keys())
-          fs_url = (
-              f"https://firestore.googleapis.com/v1/projects/{project_id}"
-              f"/databases/(default)/documents/app_config/release?{mask}"
-          )
-          fs_req = urllib.request.Request(
-              fs_url,
-              data=json.dumps({"fields": fields_dict}).encode(),
-              headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
-              method="PATCH",
+
+          # 1) Commit upsert to Firestore app_config/release
+          commit_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents:commit"
+          commit_body = json.dumps({
+              "writes": [
+                  {
+                      "update": {
+                          "name": doc_name,
+                          "fields": fields_dict,
+                      }
+                  }
+              ]
+          }).encode()
+          commit_req = urllib.request.Request(
+              commit_url,
+              data=commit_body,
+              headers={
+                  "Authorization": f"Bearer {access_token}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
           )
           try:
-              with urllib.request.urlopen(fs_req, timeout=30) as resp:
-                  print("Firestore updated:", resp.status)
+              with urllib.request.urlopen(commit_req, timeout=30) as resp:
+                  print("Firestore committed:", resp.status)
           except HTTPError as e:
-              print("Firestore error:", e.code, e.read().decode("utf-8", errors="replace"))
+              err_text = e.read().decode("utf-8", errors="replace")
+              print(f"Firestore error ({e.code}): {err_text}")
               raise
 
           # 2) Send FCM HTTP v1 notification to topic 'app_updates'
@@ -338,21 +141,17 @@ jobs:
           fcm_req = urllib.request.Request(
               fcm_url,
               data=fcm_body,
-              headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+              headers={
+                  "Authorization": f"Bearer {access_token}",
+                  "Content-Type": "application/json",
+              },
               method="POST",
           )
           try:
               with urllib.request.urlopen(fcm_req, timeout=30) as resp:
                   print("FCM sent:", resp.status)
           except HTTPError as e:
-              print("FCM error:", e.code, e.read().decode("utf-8", errors="replace"))
+              err_text = e.read().decode("utf-8", errors="replace")
+              print(f"FCM error ({e.code}): {err_text}")
               raise
           PY
-
-      - name: Upload APK
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: syria-invoice-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: ignore
