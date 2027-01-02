@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../app_settings.dart';
+import '../core/industry/industry_engine.dart';
+import '../core/industry/industry_registry.dart';
+import '../core/industry/industry_type.dart';
 import '../services/mother_device_service.dart';
 import 'update_checker.dart';
 
@@ -171,6 +174,36 @@ class _ActivationGateState extends State<ActivationGate> {
     _motherStatus = MotherLockStatus.inactive;
   }
 
+  void _syncIndustrySession() {
+    final user = _user;
+    if (user == null) return;
+    final isOwner = _isOwner;
+
+    final industryCode = (_activation?['industryType'] ??
+            _access?['industryType'] ??
+            _accountDoc?['industryType'] ??
+            IndustryType.general.code)
+        .toString();
+    final branchId = (_activation?['branchId'] ??
+            _access?['branchId'] ??
+            _accountDoc?['branchId'] ??
+            (isOwner ? 'main_branch' : 'branch_${user.uid}'))
+        .toString();
+    final branchName = (_activation?['branchName'] ??
+            _access?['branchName'] ??
+            _accountDoc?['branchName'] ??
+            (isOwner ? 'المخزن الرئيسي' : 'فرع مخصص'))
+        .toString();
+
+    IndustrySessionController.instance.bindActivatedDevice(
+      branchId: branchId,
+      branchName: branchName,
+      industryType: IndustryType.fromCode(industryCode),
+      isOwner: isOwner,
+      deviceId: _deviceId.isNotEmpty ? _deviceId : null,
+    );
+  }
+
   Future<void> _onUser(User? user) async {
     final generation = ++_generation;
     _cancelUserStreams();
@@ -206,6 +239,7 @@ class _ActivationGateState extends State<ActivationGate> {
       _ownerChecked = true;
       _error = null;
       _syncPendingStream();
+      _syncIndustrySession();
       _refresh();
     }, onError: (Object error) => _fail(error, source: 'owner'));
 
@@ -223,6 +257,7 @@ class _ActivationGateState extends State<ActivationGate> {
       }
       _error = null;
       _maybeRegisterMother();
+      _syncIndustrySession();
       _refresh();
     }, onError: (Object error) => _fail(error, source: 'device'));
 
@@ -237,6 +272,7 @@ class _ActivationGateState extends State<ActivationGate> {
       _accountChecked = true;
       _error = null;
       _maybeRegisterMother();
+      _syncIndustrySession();
       _refresh();
     }, onError: (Object error) => _fail(error, source: 'account'));
 
@@ -250,8 +286,16 @@ class _ActivationGateState extends State<ActivationGate> {
         !_isSubscriptionExpired &&
         _activation?['status'] == 'approved') {
       _motherRegisteredAttempted = true;
+      final industry = IndustryType.fromCode(
+        (_activation?['industryType'] ?? _accountDoc?['industryType'])
+            ?.toString(),
+      );
       unawaited(
-        _service.ensureMotherRegistered(user: user, vaultId: _vaultId),
+        _service.ensureMotherRegistered(
+          user: user,
+          vaultId: _vaultId,
+          industryType: industry,
+        ),
       );
     }
   }
@@ -265,6 +309,7 @@ class _ActivationGateState extends State<ActivationGate> {
         .watchAccessRequestForDevice(vaultId: vaultId, deviceId: _deviceId)
         .listen((data) {
       _access = data;
+      _syncIndustrySession();
       _refresh();
     }, onError: (Object _) {
       _access = null;
@@ -274,6 +319,7 @@ class _ActivationGateState extends State<ActivationGate> {
     _motherSub = _service.watchMotherLock(vaultId: vaultId).listen((info) {
       _motherStatus = info.status;
       _syncPendingStream();
+      _syncIndustrySession();
       _refresh();
     }, onError: (Object _) {
       _motherStatus = MotherLockStatus.inactive;
@@ -374,11 +420,14 @@ class _ActivationGateState extends State<ActivationGate> {
                 : '${100000 + Random.secure().nextInt(900000)}');
         _localFallbackCode = code;
 
+        final currentIndustry = IndustrySessionController.instance.activeType;
+
         await _deviceRef.set(<String, dynamic>{
           'deviceId': _deviceId,
           'uid': user.uid,
           'email': user.email ?? '',
           'code': code,
+          'industryType': currentIndustry.code,
           'status': 'pending',
           'requestedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
@@ -387,6 +436,7 @@ class _ActivationGateState extends State<ActivationGate> {
           user: user,
           vaultId: _vaultId,
           code: code,
+          industryType: currentIndustry,
         );
       });
 
@@ -430,6 +480,8 @@ class _ActivationGateState extends State<ActivationGate> {
     final requestId = (request['id'] ?? '').toString();
     final email = (request['requesterEmail'] ?? '').toString();
     final deviceId = (request['deviceId'] ?? '').toString();
+    final industry =
+        IndustryType.fromCode(request['industryType']?.toString());
     return Card(
       margin: const EdgeInsets.all(12),
       child: Padding(
@@ -443,7 +495,8 @@ class _ActivationGateState extends State<ActivationGate> {
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
-            Text('$email\n$deviceId', textAlign: TextAlign.center),
+            Text('$email\n$deviceId\n${industry.labelAr}',
+                textAlign: TextAlign.center),
             const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -647,6 +700,24 @@ class _AccountGroup {
     return '';
   }
 
+  IndustryType get industryType {
+    for (final d in docs) {
+      final raw = d.data()['industryType']?.toString().trim();
+      if (raw != null && raw.isNotEmpty) {
+        return IndustryType.fromCode(raw);
+      }
+    }
+    return IndustryType.general;
+  }
+
+  String get branchName {
+    for (final d in docs) {
+      final b = (d.data()['branchName'] ?? '').toString().trim();
+      if (b.isNotEmpty) return b;
+    }
+    return 'المخزن الرئيسي';
+  }
+
   DateTime? get expiresAt {
     DateTime? latest;
     for (final d in docs) {
@@ -668,6 +739,18 @@ class _AccountGroup {
   }
 }
 
+class _ApprovalChoice {
+  final SubscriptionPlan plan;
+  final IndustryType industry;
+  final String branchName;
+
+  const _ApprovalChoice({
+    required this.plan,
+    required this.industry,
+    required this.branchName,
+  });
+}
+
 class ActivationAdminScreen extends StatelessWidget {
   const ActivationAdminScreen({super.key});
 
@@ -676,6 +759,8 @@ class ActivationAdminScreen extends StatelessWidget {
     required String status,
     SubscriptionPlan? plan,
     DateTime? expiresAt,
+    IndustryType? industryType,
+    String? branchName,
     List<QueryDocumentSnapshot<JsonMap>>? fallbackDocs,
   }) async {
     final db = FirebaseFirestore.instance;
@@ -707,6 +792,12 @@ class ActivationAdminScreen extends StatelessWidget {
         'status': status,
         'reviewedAt': FieldValue.serverTimestamp(),
       };
+      if (industryType != null) {
+        payload['industryType'] = industryType.code;
+      }
+      if (branchName != null && branchName.trim().isNotEmpty) {
+        payload['branchName'] = branchName.trim();
+      }
       if (isApproving && plan != null && expiryTs != null) {
         payload['plan'] = plan.id;
         payload['expiresAt'] = expiryTs;
@@ -731,6 +822,12 @@ class ActivationAdminScreen extends StatelessWidget {
         'active': true,
         'updatedAt': FieldValue.serverTimestamp(),
       };
+      if (industryType != null) {
+        userPayload['industryType'] = industryType.code;
+      }
+      if (branchName != null && branchName.trim().isNotEmpty) {
+        userPayload['branchName'] = branchName.trim();
+      }
       if (plan != null && expiryTs != null) {
         userPayload['plan'] = plan.id;
         userPayload['expiresAt'] = expiryTs;
@@ -742,12 +839,20 @@ class ActivationAdminScreen extends StatelessWidget {
       );
 
       for (final req in vaultRequests.docs) {
-        if (req.data()['status'] == 'revoked') {
-          batch.update(req.reference, <String, dynamic>{
-            'status': 'approved',
-            'reviewedAt': FieldValue.serverTimestamp(),
-          });
+        final reqPayload = <String, dynamic>{
+          'reviewedAt': FieldValue.serverTimestamp(),
+        };
+        if (industryType != null) {
+          reqPayload['industryType'] = industryType.code;
         }
+        if (branchName != null && branchName.trim().isNotEmpty) {
+          reqPayload['branchName'] = branchName.trim();
+        }
+        if (req.data()['status'] == 'revoked' ||
+            req.data()['status'] == 'pending') {
+          reqPayload['status'] = 'approved';
+        }
+        batch.update(req.reference, reqPayload);
       }
     } else {
       batch.set(db.collection('activated_users').doc(uid), <String, dynamic>{
@@ -759,46 +864,78 @@ class ActivationAdminScreen extends StatelessWidget {
     await batch.commit();
   }
 
-  Future<SubscriptionPlan?> _pickPlanDialog(
+  Future<_ApprovalChoice?> _pickPlanDialog(
     BuildContext context, {
     required String title,
     required SubscriptionPlan initialPlan,
+    required IndustryType initialIndustry,
+    required String initialBranchName,
     required String expectedCode,
     required bool requireCode,
   }) async {
     var selectedPlan = initialPlan;
+    var selectedIndustry = initialIndustry;
+    final branchController = TextEditingController(text: initialBranchName);
     var typedCode = '';
 
-    return showDialog<SubscriptionPlan>(
+    final result = await showDialog<_ApprovalChoice>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final plan in SubscriptionPlan.values)
-                RadioListTile<SubscriptionPlan>(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(plan.label),
-                  value: plan,
-                  groupValue: selectedPlan,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<IndustryType>(
+                  value: selectedIndustry,
+                  decoration: InputDecoration(
+                    labelText: tr('تخصيص المهنة للجهاز', 'Device industry'),
+                  ),
+                  items: [
+                    for (final type in IndustryType.values)
+                      DropdownMenuItem(
+                        value: type,
+                        child: Text(type.labelAr),
+                      ),
+                  ],
                   onChanged: (v) {
-                    if (v != null) setDialogState(() => selectedPlan = v);
+                    if (v != null) {
+                      setDialogState(() => selectedIndustry = v);
+                    }
                   },
                 ),
-              if (requireCode && expectedCode.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 TextField(
-                  keyboardType: TextInputType.number,
+                  controller: branchController,
                   decoration: InputDecoration(
-                    labelText: tr('أدخل الرمز الذي أبلغك به المستخدم',
-                        'Enter the code the user gave you'),
+                    labelText: tr('اسم الفرع / المخزن', 'Branch / Store name'),
                   ),
-                  onChanged: (v) => typedCode = v.trim(),
                 ),
+                const SizedBox(height: 10),
+                for (final plan in SubscriptionPlan.values)
+                  RadioListTile<SubscriptionPlan>(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(plan.label),
+                    value: plan,
+                    groupValue: selectedPlan,
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => selectedPlan = v);
+                    },
+                  ),
+                if (requireCode && expectedCode.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: tr('أدخل الرمز الذي أبلغك به المستخدم',
+                          'Enter the code the user gave you'),
+                    ),
+                    onChanged: (v) => typedCode = v.trim(),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -818,7 +955,17 @@ class ActivationAdminScreen extends StatelessWidget {
                   );
                   return;
                 }
-                Navigator.pop(ctx, selectedPlan);
+                final branch = branchController.text.trim().isEmpty
+                    ? IndustryRegistry.of(selectedIndustry).titleAr
+                    : branchController.text.trim();
+                Navigator.pop(
+                  ctx,
+                  _ApprovalChoice(
+                    plan: selectedPlan,
+                    industry: selectedIndustry,
+                    branchName: branch,
+                  ),
+                );
               },
               child: Text(tr('تأكيد', 'Confirm')),
             ),
@@ -826,34 +973,45 @@ class ActivationAdminScreen extends StatelessWidget {
         ),
       ),
     );
+    branchController.dispose();
+    return result;
   }
 
   Future<void> _approveGroup(
     BuildContext context,
     _AccountGroup group,
   ) async {
-    final plan = await _pickPlanDialog(
+    final choice = await _pickPlanDialog(
       context,
-      title: tr('اعتماد الحساب وتحديد المدة', 'Approve account & choose plan'),
+      title: tr('اعتماد الحساب وتحديد المهنة والمدة',
+          'Approve account, industry & plan'),
       initialPlan: SubscriptionPlan.fromId(group.planId),
+      initialIndustry: group.industryType,
+      initialBranchName: group.branchName,
       expectedCode: group.code,
       requireCode: true,
     );
-    if (plan == null || !context.mounted) return;
+    if (choice == null || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final expiresAt = DateTime.now().add(Duration(days: plan.days));
+      final expiresAt = DateTime.now().add(Duration(days: choice.plan.days));
       await _applyAccountStatus(
         uid: group.uid,
         status: 'approved',
-        plan: plan,
+        plan: choice.plan,
         expiresAt: expiresAt,
+        industryType: choice.industry,
+        branchName: choice.branchName,
         fallbackDocs: group.docs,
       );
       messenger.showSnackBar(
         SnackBar(
-          content: Text(tr('تم اعتماد الحساب (${plan.label}).',
-              'Account approved (${plan.label}).')),
+          content: Text(
+            tr(
+              'تم اعتماد الحساب (${choice.industry.labelAr} - ${choice.plan.label}).',
+              'Account approved (${choice.industry.labelAr} - ${choice.plan.label}).',
+            ),
+          ),
         ),
       );
     } catch (_) {
@@ -869,7 +1027,8 @@ class ActivationAdminScreen extends StatelessWidget {
     final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr('تعديل اشتراك الحساب', 'Edit account subscription')),
+        title: Text(tr('تعديل اشتراك ومهنة الحساب',
+            'Edit account subscription & industry')),
         content: Text(group.email),
         actions: [
           TextButton(
@@ -878,7 +1037,7 @@ class ActivationAdminScreen extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, 'renew'),
-            child: Text(tr('تجديد / تغيير المدة', 'Renew / Change plan')),
+            child: Text(tr('تجديد / تغيير المهنة', 'Renew / Change industry')),
           ),
         ],
       ),
@@ -899,29 +1058,34 @@ class ActivationAdminScreen extends StatelessWidget {
         return;
       }
 
-      final plan = await _pickPlanDialog(
+      final choice = await _pickPlanDialog(
         context,
-        title: tr('اختر مدة التجديد', 'Choose renewal plan'),
+        title: tr('اختر المهنة ومدة التجديد', 'Choose industry & renewal plan'),
         initialPlan: SubscriptionPlan.fromId(group.planId),
+        initialIndustry: group.industryType,
+        initialBranchName: group.branchName,
         expectedCode: group.code,
         requireCode: false,
       );
-      if (plan == null || !context.mounted) return;
+      if (choice == null || !context.mounted) return;
       final base =
           (group.expiresAt != null && group.expiresAt!.isAfter(DateTime.now()))
               ? group.expiresAt!
               : DateTime.now();
-      final expiresAt = base.add(Duration(days: plan.days));
+      final expiresAt = base.add(Duration(days: choice.plan.days));
       await _applyAccountStatus(
         uid: group.uid,
         status: 'approved',
-        plan: plan,
+        plan: choice.plan,
         expiresAt: expiresAt,
+        industryType: choice.industry,
+        branchName: choice.branchName,
         fallbackDocs: group.docs,
       );
       messenger.showSnackBar(
         SnackBar(
-          content: Text(tr('تم تحديث فترة التفعيل.', 'Subscription updated.')),
+          content: Text(
+              tr('تم تحديث المهنة وفترة التفعيل.', 'Industry & plan updated.')),
         ),
       );
     } catch (_) {
@@ -1067,6 +1231,8 @@ class ActivationAdminScreen extends StatelessWidget {
                     subtitle: Text(
                       '${tr("الحالة", "Status")}: $status'
                       '${expired ? " (${tr("منتهي", "Expired")})" : ""}\n'
+                      '${tr("المهنة", "Industry")}: ${g.industryType.labelAr} | '
+                      '${tr("الفرع", "Branch")}: ${g.branchName}\n'
                       '${tr("الأجهزة", "Devices")}: ${g.docs.length} | '
                       '${tr("الباقة", "Plan")}: ${plan.label}\n'
                       '${tr("الانتهاء", "Expires")}: ${_formatDate(exp)}'
