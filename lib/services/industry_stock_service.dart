@@ -1,4 +1,5 @@
 import '../core/industry/industry_engine.dart';
+import '../core/industry/industry_profile.dart';
 import '../core/industry/industry_registry.dart';
 import '../core/industry/industry_type.dart';
 
