@@ -1,156 +1,80 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "scripts/**"
+      - "docs/**"
+      - "README.md"
+  workflow_dispatch:
+    inputs:
+      skip_apk_build:
+        description: "Skip APK build and only run Firestore/FCM notification check"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        if: inputs.skip_apk_build != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        if: inputs.skip_apk_build != 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        if: inputs.skip_apk_build != 'true'
+        run: flutter pub get
+
+      - name: Build release APK
+        if: inputs.skip_apk_build != 'true'
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        if: inputs.skip_apk_build != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (latest)
+        if: inputs.skip_apk_build != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Release
+          files: build/app/outputs/flutter-apk/app-release.apk
+          make_latest: true
+          draft: false
+          prerelease: false
+
       - name: Update Firestore release & send FCM topic notification
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           REPO_SLUG: ${{ github.repository }}
           SHA_SHORT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [ -z "${FIREBASE_PROJECT_ID:-}" ] || [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
-            echo "::warning::Skipping Firestore release update & FCM push (FIREBASE_PROJECT_ID or FIREBASE_SERVICE_ACCOUNT_JSON not set)"
-            exit 0
-          fi
-
-          python3 - << 'PY'
-          import base64, datetime, json, os, re, subprocess, tempfile, urllib.parse, urllib.request
-          from pathlib import Path
-          from urllib.error import HTTPError
-
-          sa_raw = os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"].strip()
-          if sa_raw.lstrip().startswith("{"):
-              sa = json.loads(sa_raw)
-          else:
-              b64 = re.sub(r"\s+", "", sa_raw).replace("-", "+").replace("_", "/")
-              b64 += "=" * (-len(b64) % 4)
-              sa = json.loads(base64.b64decode(b64).decode("utf-8"))
-
-          project_id = os.environ["FIREBASE_PROJECT_ID"].strip()
-          sa_project = sa.get("project_id", "").strip()
-          if sa_project and sa_project != project_id:
-              raise RuntimeError(f"project_id mismatch: secret={project_id} vs sa={sa_project}")
-
-          private_key = sa["private_key"].replace("\\n", "\n")
-          if "BEGIN PRIVATE KEY" not in private_key:
-              raise RuntimeError("Invalid private_key format in FIREBASE_SERVICE_ACCOUNT_JSON")
-
-          repo_slug = os.environ["REPO_SLUG"].strip()
-          sha_short = os.environ["SHA_SHORT"][:7]
-
-          pubspec = Path("pubspec.yaml").read_text(encoding="utf-8")
-          m = re.search(r'^version:\s*([^\s]+)', pubspec, re.M)
-          raw_ver = m.group(1) if m else "1.0.0+1"
-          version_name, _, build_num = raw_ver.partition("+")
-          version_code = int(build_num) if build_num.isdigit() else 1
-          apk_url = f"https://github.com/{repo_slug}/releases/download/latest/app-release.apk"
-
-          def b64url(data: bytes) -> str:
-              return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-          now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-          header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
-          payload = b64url(json.dumps({
-              "iss": sa["client_email"],
-              "scope": "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging",
-              "aud": sa["token_uri"],
-              "iat": now - 60,
-              "exp": now + 3600,
-          }, separators=(",", ":")).encode())
-          signing_input = f"{header}.{payload}".encode()
-
-          try:
-              from cryptography.hazmat.primitives import hashes, serialization
-              from cryptography.hazmat.primitives.asymmetric import padding
-              key = serialization.load_pem_private_key(private_key.encode(), password=None)
-              sig = b64url(key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256()))
-          except ImportError:
-              with tempfile.NamedTemporaryFile("w", delete=False) as kf, tempfile.NamedTemporaryFile("w", delete=False) as inf, tempfile.NamedTemporaryFile("w", delete=False) as outf:
-                  kf.write(private_key)
-                  kf.close()
-                  inf.write(signing_input.decode())
-                  inf.close()
-                  outf.close()
-                  subprocess.run(
-                      ["openssl", "dgst", "-sha256", "-sign", kf.name, "-out", outf.name, inf.name],
-                      check=True,
-                  )
-                  sig = b64url(Path(outf.name).read_bytes())
-
-          jwt_token = f"{header}.{payload}.{sig}"
-          form_data = urllib.parse.urlencode({
-              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-assertion",
-              "assertion": jwt_token,
-          }).encode()
-
-          token_req = urllib.request.Request(
-              sa["token_uri"],
-              data=form_data,
-              headers={"Content-Type": "application/x-www-form-urlencoded"},
-              method="POST",
-          )
-          try:
-              with urllib.request.urlopen(token_req, timeout=30) as resp:
-                  access_token = json.loads(resp.read().decode())["access_token"]
-          except HTTPError as e:
-              err_text = e.read().decode("utf-8", errors="replace")
-              print(f"OAuth token error ({e.code}) for {sa.get('client_email')}: {err_text}")
-              raise
-
-          doc_name = f"projects/{project_id}/databases/(default)/documents/app_config/release"
-          fields_dict = {
-              "versionCode": {"integerValue": str(version_code)},
-              "versionName": {"stringValue": version_name},
-              "apkUrl": {"stringValue": apk_url},
-              "forceUpdate": {"booleanValue": False},
-              "commit": {"stringValue": sha_short},
-              "updatedAt": {
-                  "timestampValue": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-              },
-          }
-
-          commit_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents:commit"
-          commit_req = urllib.request.Request(
-              commit_url,
-              data=json.dumps({"writes": [{"update": {"name": doc_name, "fields": fields_dict}}]}).encode(),
-              headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
-              method="POST",
-          )
-          try:
-              with urllib.request.urlopen(commit_req, timeout=30) as resp:
-                  print("Firestore committed:", resp.status)
-          except HTTPError as e:
-              err_text = e.read().decode("utf-8", errors="replace")
-              print(f"Firestore error ({e.code}): {err_text}")
-              raise
-
-          fcm_url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
-          fcm_req = urllib.request.Request(
-              fcm_url,
-              data=json.dumps({
-                  "message": {
-                      "topic": "app_updates",
-                      "notification": {
-                          "title": "تحديث جديد لتطبيق تيم",
-                          "body": f"الإصدار {version_name} ({version_code}) متاح الآن للتحميل.",
-                      },
-                      "data": {
-                          "versionCode": str(version_code),
-                          "versionName": version_name,
-                          "apkUrl": apk_url,
-                      },
-                      "android": {
-                          "priority": "high",
-                          "notification": {"channel_id": "app_updates"},
-                      },
-                  }
-              }).encode(),
-              headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
-              method="POST",
-          )
-          try:
-              with urllib.request.urlopen(fcm_req, timeout=30) as resp:
-                  print("FCM sent:", resp.status)
-          except HTTPError as e:
-              err_text = e.read().decode("utf-8", errors="replace")
-              print(f"FCM error ({e.code}): {err_text}")
-              raise
-          PY
+        run: python3 scripts/notify_release.py
