@@ -1,5 +1,4 @@
 import '../core/industry/industry_engine.dart';
-import '../core/industry/industry_profile.dart';
 import '../core/industry/industry_registry.dart';
 import '../core/industry/industry_type.dart';
 
@@ -10,22 +9,21 @@ class IndustryValidationResult {
 
   const IndustryValidationResult({
     required this.isValid,
-    this.errors = const [],
-    this.warnings = const [],
+    this.errors = const <String>[],
+    this.warnings = const <String>[],
   });
 }
 
 class IndustryStockService {
   const IndustryStockService();
 
-  /// التحقق من صحة بيانات إدخال صنف أو زيادة مخزون وفق المهنة
   IndustryValidationResult validateStockEntry({
     IndustryType? industryType,
     required double quantity,
     required double sellPrice,
-    List<String> serialNumbers = const [],
-    Set<String> existingSerialsInWarehouse = const {},
-    Map<String, String> attributes = const {},
+    List<String> serialNumbers = const <String>[],
+    Set<String> existingSerialsInWarehouse = const <String>{},
+    Map<String, String> attributes = const <String, String>{},
   }) {
     final type = industryType ?? IndustrySessionController.instance.activeType;
     final profile = IndustryRegistry.of(type);
@@ -75,14 +73,13 @@ class IndustryStockService {
     );
   }
 
-  /// التحقق من جاهزية سطر الفاتورة قبل الحفظ والخصم من المخزون
   IndustryValidationResult validateInvoiceLine({
     IndustryType? industryType,
     required double quantity,
     required double availableQuantity,
     String? serialNumber,
-    Set<String> alreadySoldSerials = const {},
-    Map<String, dynamic> meta = const {},
+    Set<String> alreadySoldSerials = const <String>{},
+    Map<String, dynamic> meta = const <String, dynamic>{},
   }) {
     final type = industryType ?? IndustrySessionController.instance.activeType;
     final profile = IndustryRegistry.of(type);
@@ -116,7 +113,6 @@ class IndustryStockService {
     );
   }
 
-  /// ترتيب الدفعات/التشغيلات حسب FEFO (الأقرب انتهاءً أولاً)
   List> sortBatchesByFefo(
     List> batches,
   ) {
