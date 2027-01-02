@@ -204,7 +204,7 @@ jobs:
           make_latest: true
           files: build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Update Firestore version & send FCM topic notification
+      - name: Update Firestore release & send FCM topic notification
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
@@ -213,7 +213,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${FIREBASE_PROJECT_ID:-}" ] || [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
-            echo "::warning::Skipping Firestore version update & FCM push (FIREBASE_PROJECT_ID or FIREBASE_SERVICE_ACCOUNT_JSON not set)"
+            echo "::warning::Skipping Firestore release update & FCM push (FIREBASE_PROJECT_ID or FIREBASE_SERVICE_ACCOUNT_JSON not set)"
             exit 0
           fi
 
@@ -235,7 +235,6 @@ jobs:
 
           apk_url = f"https://github.com/{repo_slug}/releases/download/latest/app-release.apk"
 
-          # JWT for Google OAuth2 token exchange (without external dependencies)
           def b64url(data: bytes) -> str:
               return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -286,8 +285,8 @@ jobs:
           with urllib.request.urlopen(token_req, timeout=30) as resp:
               access_token = json.loads(resp.read().decode())["access_token"]
 
-          # 1) Update Firestore app_config/version
-          fs_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents/app_config/version"
+          # 1) Update Firestore app_config/release
+          fs_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents/app_config/release"
           fs_body = json.dumps({
               "fields": {
                   "versionCode": {"integerValue": str(version_code)},
