@@ -40,6 +40,7 @@ def main() -> None:
     if "BEGIN PRIVATE KEY" not in private_key:
         raise RuntimeError("Invalid private_key format")
 
+    token_uri = (sa.get("token_uri") or "https://oauth2.googleapis.com/token").strip()
     repo_slug = os.environ["REPO_SLUG"].strip()
     sha_short = os.environ["SHA_SHORT"][:7]
 
@@ -57,7 +58,7 @@ def main() -> None:
             {
                 "iss": sa["client_email"],
                 "scope": "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging",
-                "aud": sa["token_uri"],
+                "aud": token_uri,
                 "iat": now - 60,
                 "exp": now + 3600,
             },
@@ -73,37 +74,49 @@ def main() -> None:
         key = serialization.load_pem_private_key(private_key.encode(), password=None)
         sig = b64url(key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256()))
     except ImportError:
-        with tempfile.NamedTemporaryFile("w", delete=False) as kf, tempfile.NamedTemporaryFile(
-            "w", delete=False
-        ) as inf, tempfile.NamedTemporaryFile("w", delete=False) as outf:
-            kf.write(private_key)
-            kf.close()
-            inf.write(signing_input.decode())
-            inf.close()
-            outf.close()
+        key_path = ""
+        in_path = ""
+        out_path = ""
+        try:
+            with tempfile.NamedTemporaryFile("w", delete=False) as kf:
+                kf.write(private_key)
+                key_path = kf.name
+            with tempfile.NamedTemporaryFile("w", delete=False) as inf:
+                inf.write(signing_input.decode())
+                in_path = inf.name
+            with tempfile.NamedTemporaryFile("w", delete=False) as outf:
+                out_path = outf.name
+
             subprocess.run(
-                ["openssl", "dgst", "-sha256", "-sign", kf.name, "-out", outf.name, inf.name],
+                ["openssl", "dgst", "-sha256", "-sign", key_path, "-out", out_path, in_path],
                 check=True,
             )
-            sig = b64url(Path(outf.name).read_bytes())
+            sig = b64url(Path(out_path).read_bytes())
+        finally:
+            for p in (key_path, in_path, out_path):
+                if p:
+                    try:
+                        Path(p).unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     jwt_token = f"{header}.{payload}.{sig}"
     form_data = urllib.parse.urlencode(
         {
-            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-assertion",
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
             "assertion": jwt_token,
         }
-    ).encode()
+    ).encode("utf-8")
 
     token_req = urllib.request.Request(
-        sa["token_uri"],
+        token_uri,
         data=form_data,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(token_req, timeout=30) as resp:
-            access_token = json.loads(resp.read().decode())["access_token"]
+            access_token = json.loads(resp.read().decode("utf-8"))["access_token"]
     except HTTPError as e:
         err_text = e.read().decode("utf-8", errors="replace")
         print(f"OAuth token error ({e.code}) for {sa.get('client_email')}: {err_text}")
@@ -128,7 +141,7 @@ def main() -> None:
     )
     commit_req = urllib.request.Request(
         commit_url,
-        data=json.dumps({"writes": [{"update": {"name": doc_name, "fields": fields_dict}}]}).encode(),
+        data=json.dumps({"writes": [{"update": {"name": doc_name, "fields": fields_dict}}]}).encode("utf-8"),
         headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
         method="POST",
     )
@@ -164,7 +177,7 @@ def main() -> None:
                     },
                 }
             }
-        ).encode(),
+        ).encode("utf-8"),
         headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
         method="POST",
     )
