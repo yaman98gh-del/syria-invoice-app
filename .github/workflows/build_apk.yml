@@ -13,11 +13,11 @@ on:
       skip_apk_build:
         description: "Skip APK build and only run Firestore/FCM notification check"
         required: false
-        default: "false"
+        default: "true"
         type: choice
         options:
-          - "false"
           - "true"
+          - "false"
 
 permissions:
   contents: write
@@ -31,29 +31,30 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java
-        if: inputs.skip_apk_build != 'true'
+        if: inputs.skip_apk_build == 'false'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Flutter
-        if: inputs.skip_apk_build != 'true'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
       - name: Install dependencies
-        if: inputs.skip_apk_build != 'true'
         run: flutter pub get
 
+      - name: Analyze Dart code
+        run: flutter analyze
+
       - name: Build release APK
-        if: inputs.skip_apk_build != 'true'
+        if: inputs.skip_apk_build == 'false'
         run: flutter build apk --release
 
       - name: Upload APK artifact
-        if: inputs.skip_apk_build != 'true'
+        if: inputs.skip_apk_build == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-apk
@@ -61,7 +62,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release (latest)
-        if: inputs.skip_apk_build != 'true'
+        if: inputs.skip_apk_build == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
